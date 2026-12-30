@@ -16,9 +16,15 @@
             @endif
 
             <div class="search-panel">
-                <div class="search-input-wrap">
-                    <i class="fas fa-search search-input-icon"></i>
-                    <input type="text" class="form-control" id="ongoingSearch" value="{{ $search }}" placeholder="Search By Name Or Mobile ">
+                <div class="scanner-field">
+                    <div class="search-input-wrap flex-grow-1">
+                        <i class="fas fa-search search-input-icon"></i>
+                        <input type="text" class="form-control" id="ongoingSearch" value="{{ $search }}" placeholder="Search By Name, Mobile Or Vehicle">
+                    </div>
+                    <button type="button" class="btn btn-light-theme scanner-btn scan-trigger"
+                        data-target-input="ongoingSearch" aria-label="Scan scooter to find booking">
+                        <i class="fas fa-barcode"></i>
+                    </button>
                 </div>
             </div>
 
@@ -39,12 +45,19 @@
                             ->map(fn($rides, $vehicleName) => '<span class="summary-item" style="font-size: 15px; color:black">' . e($vehicleName) . ' <span class="header-status-pill" style="color:black">' . $rides->count() . '</span></span>')
                             ->values()
                             ->implode('');
+                        $ongoingRideNumbers = $booking->rides
+                            ->where('status', 'ongoing')
+                            ->pluck('ride_number')
+                            ->filter()
+                            ->map(fn ($number) => strtolower(trim($number)))
+                            ->values();
                     @endphp
                     <div
                         class="accordion-card soft-accent-card"
                         data-accordion
                         data-booking-id="{{ $booking->id }}"
-                        data-search-text="{{ strtolower($booking->name . ' ' . $booking->mobile . ' ' . strip_tags($vehicleSummary)) }}">
+                        data-ride-numbers="{{ $ongoingRideNumbers->toJson() }}"
+                        data-search-text="{{ strtolower($booking->name . ' ' . $booking->mobile . ' ' . strip_tags($vehicleSummary) . ' ' . $ongoingRideNumbers->implode(' ')) }}">
                         <button type="button" class="accordion-toggle">
                             <div>
                                 <div>{{ $booking->name }}</div>
@@ -222,6 +235,47 @@
 
             if (ongoingSearch.value.trim() !== '') {
                 ongoingSearch.dispatchEvent(new Event('input'));
+            }
+
+            // A scan must match the scooter id exactly: a short id like "1" is also part of most mobile numbers.
+            const showScannedScooter = (scooterId) => {
+                const wanted = scooterId.trim().toLowerCase();
+                let match = null;
+
+                accordionCards.forEach((card) => {
+                    const isMatch = JSON.parse(card.dataset.rideNumbers || '[]').includes(wanted);
+                    card.classList.toggle('d-none', !isMatch);
+                    card.classList.toggle('is-open', isMatch && !match);
+                    match = match || (isMatch ? card : null);
+                });
+
+                if (match) {
+                    match.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                    return;
+                }
+
+                // The page was loaded with a search, so the booking may just not be on it: look in the full list.
+                if (@json($search !== '')) {
+                    window.location.href = `${@json(route('ongoing'))}?scan=${encodeURIComponent(scooterId)}`;
+                    return;
+                }
+
+                window.showAppToast?.(`No Ongoing Booking Found For ${scooterId}`, 'error');
+            };
+
+            window.addEventListener('scooter:qr-scanned', (event) => {
+                if (event.detail?.input === ongoingSearch && ongoingSearch.value.trim() !== '') {
+                    showScannedScooter(ongoingSearch.value);
+                }
+            });
+
+            const pendingScan = new URLSearchParams(window.location.search).get('scan');
+            if (pendingScan) {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('scan');
+                history.replaceState({}, '', url);
+                ongoingSearch.value = pendingScan;
+                document.addEventListener('DOMContentLoaded', () => showScannedScooter(pendingScan));
             }
         }
 
