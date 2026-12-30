@@ -333,8 +333,18 @@ class RideFlowController extends Controller
             'status' => true,
             'name' => $customer?->name,
             'blacklisted' => (bool) $blacklistedBooking,
-            'blacklist_reason' => $blacklistedBooking?->blacklist_reason,
+            'blacklist_reason' => $this->blacklistReasonText($blacklistedBooking?->blacklist_reason),
         ]);
+    }
+
+    /**
+     * Bookings store the id of the chosen blacklist reason; show its text.
+     */
+    protected function blacklistReasonText(?string $value): ?string
+    {
+        return $value !== null && ctype_digit($value)
+            ? BlacklistReason::find($value)?->reason
+            : $value;
     }
 
     public function sendOtp(Request $request, MsgClubSmsService $smsService): JsonResponse
