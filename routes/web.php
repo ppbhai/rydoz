@@ -90,6 +90,8 @@ Route::post('/vehiclesave', [VehicleController::class, 'vehiclesave'])->name('ve
 Route::get('/vehicleupdate/{vehicle}', [VehicleController::class, 'vehicleupdate'])->name('vehicleupdate');
 Route::post('/vehicleedit/{vehicle}', [VehicleController::class, 'vehicleedit'])->name('vehicleedit');
 Route::get('/vehicledelete/{vehicle}', [VehicleController::class, 'vehicledelete'])->name('vehicledelete');
+Route::get('/vehicle-branch-settings/{branch}', [VehicleController::class, 'branchSettings'])->name('vehicle.branch-settings');
+Route::post('/vehicle-branch-settings', [VehicleController::class, 'branchSettingsSave'])->name('vehicle.branch-settings.save');
 
 /////////////////////////////////////// discount reasons ///////////////////////////
 Route::get('/discount-reasons', [DiscountReasonController::class, 'index'])->name('discount-reasons.index');
