@@ -133,7 +133,7 @@
                     </div>
 
                     <div class="table-responsive mt-3">
-                        <table class="table table-bordered align-middle mb-0">
+                        <table id="live-scooter-table" class="table table-bordered dt-responsive nowrap w-100">
                             <thead>
                                 <tr>
                                     <th>Name</th>
@@ -143,21 +143,7 @@
                                     <th>Total Ride KM (Lifetime)</th>
                                 </tr>
                             </thead>
-                            <tbody data-live-scooter-rows>
-                                @forelse ($liveDashboardStats['scooters'] as $scooter)
-                                    <tr>
-                                        <td>{{ $scooter['scooter_name'] }}</td>
-                                        <td>{{ $scooter['battery'] !== null ? $scooter['battery'] . '%' : '-' }}</td>
-                                        <td>{{ $scooter['status'] }}</td>
-                                        <td>{{ number_format($scooter['assigned_24h_count']) }}</td>
-                                        <td>{{ number_format((float) $scooter['lifetime_km'], 3) }} km</td>
-                                    </tr>
-                                @empty
-                                    <tr>
-                                        <td colspan="5" class="text-center text-muted">No scooter data found for this branch.</td>
-                                    </tr>
-                                @endforelse
-                            </tbody>
+                            <tbody></tbody>
                         </table>
                     </div>
                 </div>
@@ -171,9 +157,49 @@
         const branchSelect = document.getElementById('liveBranchSelect');
         const vehicleSelect = document.getElementById('liveVehicleSelect');
         const reportedAt = document.querySelector('[data-live-reported-at]');
-        const scooterRows = document.querySelector('[data-live-scooter-rows]');
         const statsUrl = @json(route('dashboard.live-stats'));
         let requestedVehicleId = vehicleSelect?.value || '';
+
+        // Scooters without a battery reading stay at the bottom in both sort directions.
+        const compareBattery = (left, right, direction) => {
+            if (left === null || right === null) {
+                return (left === null ? 1 : 0) - (right === null ? 1 : 0);
+            }
+
+            return (left - right) * direction;
+        };
+        $.fn.dataTable.ext.type.order['battery-level-asc'] = (left, right) => compareBattery(left, right, 1);
+        $.fn.dataTable.ext.type.order['battery-level-desc'] = (left, right) => compareBattery(left, right, -1);
+
+        // Sort on the raw number, show the formatted text.
+        const formatted = (format) => (value, type) => (type === 'sort' || type === 'type' ? value : format(value));
+
+        const scooterTable = $('#live-scooter-table').DataTable({
+            data: @json($liveDashboardStats['scooters']),
+            order: [[1, 'asc']],
+            language: {
+                emptyTable: 'No scooter data found for this branch.'
+            },
+            columns: [
+                { data: 'scooter_name', render: $.fn.dataTable.render.text() },
+                {
+                    data: 'battery',
+                    type: 'battery-level',
+                    render: formatted((value) => (value === null ? '-' : `${Number(value)}%`))
+                },
+                { data: 'status', render: $.fn.dataTable.render.text() },
+                {
+                    data: 'assigned_24h_count',
+                    type: 'num',
+                    render: formatted((value) => new Intl.NumberFormat().format(Number(value || 0)))
+                },
+                {
+                    data: 'lifetime_km',
+                    type: 'num',
+                    render: formatted((value) => `${Number(value || 0).toFixed(3)} km`)
+                }
+            ]
+        });
 
         function setStat(key, value) {
             const target = document.querySelector(`[data-live-stat="${key}"]`);
@@ -183,42 +209,17 @@
             }
         }
 
-        function renderScooterRows(scooters) {
-            if (!scooterRows) {
-                return;
+        function renderScooterRows(scooters, resetPaging) {
+            scooterTable.clear();
+            scooterTable.rows.add(Array.isArray(scooters) ? scooters : []);
+            // The timed refresh keeps the current page; search and sort are always kept.
+            scooterTable.draw(resetPaging ? 'full-reset' : 'full-hold');
+
+            // Fewer scooters than before can leave the held page empty.
+            const { start, recordsDisplay } = scooterTable.page.info();
+            if (start > 0 && start >= recordsDisplay) {
+                scooterTable.page('last').draw('page');
             }
-
-            scooterRows.innerHTML = '';
-
-            if (!Array.isArray(scooters) || scooters.length === 0) {
-                const row = document.createElement('tr');
-                const cell = document.createElement('td');
-                cell.colSpan = 5;
-                cell.className = 'text-center text-muted';
-                cell.textContent = 'No scooter data found for this branch.';
-                row.appendChild(cell);
-                scooterRows.appendChild(row);
-                return;
-            }
-
-            scooters.forEach((scooter) => {
-                const row = document.createElement('tr');
-                const values = [
-                    scooter.scooter_name || '-',
-                    scooter.battery !== null && typeof scooter.battery !== 'undefined' ? `${scooter.battery}%` : '-',
-                    scooter.status || '-',
-                    new Intl.NumberFormat().format(Number(scooter.assigned_24h_count || 0)),
-                    `${Number(scooter.lifetime_km || 0).toFixed(3)} km`,
-                ];
-
-                values.forEach((value) => {
-                    const cell = document.createElement('td');
-                    cell.textContent = value;
-                    row.appendChild(cell);
-                });
-
-                scooterRows.appendChild(row);
-            });
         }
 
         function renderVehicleOptions(vehicles, selectedVehicleId) {
@@ -246,7 +247,7 @@
             vehicleSelect.disabled = vehicleSelect.options.length <= 1;
         }
 
-        async function refreshLiveDashboard() {
+        async function refreshLiveDashboard(resetPaging = false) {
             if (!branchSelect) {
                 return;
             }
@@ -270,7 +271,7 @@
 
             Object.entries(payload.stats).forEach(([key, value]) => setStat(key, value));
             renderVehicleOptions(payload.stats.vehicles, payload.stats.vehicle_id);
-            renderScooterRows(payload.stats.scooters);
+            renderScooterRows(payload.stats.scooters, resetPaging);
 
             if (reportedAt) {
                 reportedAt.textContent = payload.stats.reported_at
@@ -281,12 +282,12 @@
 
         branchSelect?.addEventListener('change', () => {
             requestedVehicleId = '';
-            refreshLiveDashboard();
+            refreshLiveDashboard(true);
         });
         vehicleSelect?.addEventListener('change', () => {
             requestedVehicleId = vehicleSelect.value;
-            refreshLiveDashboard();
+            refreshLiveDashboard(true);
         });
-        window.setInterval(refreshLiveDashboard, 60000);
+        window.setInterval(() => refreshLiveDashboard(), 60000);
     });
 </script>
