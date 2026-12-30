@@ -7,6 +7,7 @@ use App\Models\BookingRide;
 use App\Models\Branch;
 use App\Models\BranchLiveStat;
 use App\Models\BranchVehicle;
+use App\Models\ReportUser;
 use App\Models\User;
 use App\Models\Vehicle;
 use Illuminate\Http\Request;
@@ -30,9 +31,22 @@ class LoginController extends Controller
 
         if ($adata && Hash::check($request->password, $adata->pwd)) {
             // Store as object
+            Session()->forget('report_user_id');
             Session()->put('admindata', $adata);
             return redirect()->route('dashboard');
         } elseif ($adata) {
+            return redirect('/login')->with('error', 'Password Incorrect');
+        }
+
+        $reportUser = ReportUser::where('email', $request->email)->first();
+
+        if ($reportUser && Hash::check($request->password, $reportUser->password)) {
+            Session()->forget('admindata');
+            Session()->put('report_user_id', $reportUser->id);
+            $request->session()->regenerate();
+
+            return redirect()->route('payment.report');
+        } elseif ($reportUser) {
             return redirect('/login')->with('error', 'Password Incorrect');
         } else {
             return redirect('/login')->with('error', 'User Not Found');

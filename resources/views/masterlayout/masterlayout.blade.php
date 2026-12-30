@@ -85,6 +85,10 @@
 </head>
 @php
     $sessiondata = Session::get('admindata');
+    // Set by AdminPanelAccess when a payment-report-only user is logged in.
+    $panelReportUser = $panelReportUser ?? null;
+    $displayName = $panelReportUser ? $panelReportUser->name : $sessiondata->unm;
+    $homeUrl = $panelReportUser ? route('payment.report') : route('dashboard');
 @endphp
 
 <body data-menu-color="light" data-sidebar="default">
@@ -101,7 +105,7 @@
                             </button>
                         </li>
                         <li class="d-none d-lg-block">
-                            <h5 class="mb-0">Hello, {{ $sessiondata->unm }}</h5>
+                            <h5 class="mb-0">Hello, {{ $displayName }}</h5>
                         </li>
                     </ul>
 
@@ -125,9 +129,9 @@
                         <li class="dropdown notification-list topbar-dropdown">
                             <a class="nav-link dropdown-toggle nav-user me-0" data-bs-toggle="dropdown" href="#"
                                 role="button" aria-haspopup="false" aria-expanded="false">
-                                <img src="{{ $sessiondata->image ? asset('storage/' . $sessiondata->image) : asset('assets/images/favicon.ico') }}" alt="user-image"
+                                <img src="{{ $sessiondata?->image ? asset('storage/' . $sessiondata->image) : asset('assets/images/favicon.ico') }}" alt="user-image"
                                     class="rounded-circle" />
-                                <span class="pro-user-name ms-1">{{ $sessiondata->unm }} <i
+                                <span class="pro-user-name ms-1">{{ $displayName }} <i
                                         class="mdi mdi-chevron-down"></i></span>
                             </a>
                             <div class="dropdown-menu dropdown-menu-end profile-dropdown">
@@ -136,6 +140,7 @@
                                     <h6 class="text-overflow m-0">Welcome !</h6>
                                 </div>
 
+                                @unless ($panelReportUser)
                                 <!-- item-->
                                 <a href="{{ route('adminprofileupdate', ['admin' => $sessiondata->id]) }}"
                                     class="dropdown-item notify-item">
@@ -151,6 +156,8 @@
 
 
                                 <div class="dropdown-divider"></div>
+
+                                @endunless
 
                                 <!-- item-->
                                 <a href="{{ route('logout') }}" class="dropdown-item notify-item">
@@ -173,7 +180,7 @@
                 <div id="sidebar-menu">
 
                     <div class="logo-box">
-                        <a href="{{ route('dashboard') }}" class="logo logo-light">
+                        <a href="{{ $homeUrl }}" class="logo logo-light">
                             <span class="logo-sm">
                                 <img src="{{ URL::asset('assets/images/rydoz.png') }}" alt=""
                                     height="25">
@@ -183,7 +190,7 @@
                                     height="26">
                             </span>
                         </a>
-                        <a href="{{ route('dashboard') }}" class="logo logo-dark">
+                        <a href="{{ $homeUrl }}" class="logo logo-dark">
                             <span class="logo-sm">
                                 <img src="{{ URL::asset('assets/images/rydoz.png') }}" alt=""
                                     height="25">
@@ -195,6 +202,15 @@
                     </div>
 
                     <ul id="side-menu">
+
+                        @if ($panelReportUser)
+                        <li>
+                            <a href="{{ route('payment.report') }}">
+                                <i data-feather="credit-card"></i>
+                                <span> Payment Report </span>
+                            </a>
+                        </li>
+                        @else
 
 
                         {{-- Dashboard --}}
@@ -222,6 +238,15 @@
                             </a>
                         </li>
                         {{-- User --}}
+
+                        {{-- Report users --}}
+                        <li>
+                            <a href="{{ route('report-users.index') }}">
+                                <i data-feather="user-plus"></i>
+                                <span> Report Users </span>
+                            </a>
+                        </li>
+                        {{-- Report users --}}
 
                         {{-- vehicle --}}
                         <li>
@@ -304,6 +329,7 @@
                             </a>
                         </li>
                         {{-- Free Trials --}}
+                        @endif
 
                     </ul>
 

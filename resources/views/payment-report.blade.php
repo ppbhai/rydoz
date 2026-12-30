@@ -10,6 +10,7 @@
             <div class="card mb-3">
                 <div class="card-body">
                     <form method="GET" action="{{ route('payment.report') }}" class="row g-3 align-items-end">
+                        @unless (isset($panelReportUser))
                         <div class="col-md-3">
                             <label class="form-label">Branch</label>
                             <select name="branch_id" class="form-select">
@@ -19,6 +20,7 @@
                                 @endforeach
                             </select>
                         </div>
+                        @endunless
                         <div class="col-md-3">
                             <label class="form-label">From Date</label>
                             <input type="date" name="from_date" class="form-control form-control-lg" value="{{ request('from_date') }}" max="{{ today()->toDateString() }}">

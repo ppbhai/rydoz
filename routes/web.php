@@ -5,6 +5,7 @@ use App\Http\Controllers\BlogController;
 use App\Http\Controllers\BlacklistReasonController;
 use App\Http\Controllers\DiscountReasonController;
 use App\Http\Controllers\LoginController;
+use App\Http\Controllers\ReportUserController;
 use App\Http\Controllers\RideFlowController;
 use App\Http\Controllers\SeoController;
 use App\Http\Controllers\SettingController;
@@ -19,6 +20,10 @@ use App\Http\Controllers\BookingController;
 Route::get('/', function () {
     if (Session()->has('admindata')) {
         return redirect()->route('dashboard');
+    }
+
+    if (Session()->has('report_user_id')) {
+        return redirect()->route('payment.report');
     }
 
     if (Auth::check() || Session()->has('userdata')) {
@@ -44,13 +49,14 @@ Route::post('/forgetpassword', [LoginController::class, 'forgetpassword'])->name
 
 Route::get('logout', function () {
 
-    if (Session()->has('admindata')) {
+    Session()->forget(['admindata', 'report_user_id']);
 
-        Session()->forget('admindata');
-        return redirect('/login');
-    }
+    return redirect('/login');
 
 })->name('logout');
+
+// Every admin page needs an admin login; report users only reach the payment report.
+Route::middleware('admin.panel')->group(function () {
 
 Route::get('/adminprofileupdate/{admin}', [LoginController::class, 'showprofile'])->name('adminprofileupdate');
 Route::post('/adminprofileedit/{admin}', [LoginController::class, 'profileedit'])->name('adminprofileedit');
@@ -75,6 +81,13 @@ Route::post('/usersave', [UserController::class, 'usersave'])->name('usersave');
 Route::get('/userupdate/{user}', [UserController::class, 'userupdate'])->name('userupdate');
 Route::post('/useredit/{user}', [UserController::class, 'useredit'])->name('useredit');
 Route::get('/userdelete/{user}', [UserController::class, 'userdelete'])->name('userdelete');
+
+/////////////////////////////////////// report users ///////////////////////////
+Route::get('/report-users', [ReportUserController::class, 'index'])->name('report-users.index');
+Route::post('/report-users', [ReportUserController::class, 'store'])->name('report-users.store');
+Route::get('/report-users/{reportUser}/edit', [ReportUserController::class, 'edit'])->name('report-users.edit');
+Route::post('/report-users/{reportUser}', [ReportUserController::class, 'update'])->name('report-users.update');
+Route::post('/report-users/{reportUser}/delete', [ReportUserController::class, 'destroy'])->name('report-users.destroy');
 
 /////////////////////////////////////// branch ///////////////////////////
 Route::get('/branchshow', [BranchController::class, 'branchshow'])->name('branchshow');
@@ -139,6 +152,8 @@ Route::get('/payment-report', [BookingController::class, 'paymentReport'])->name
 Route::get('/payment-report/export', [BookingController::class, 'exportPaymentReport'])->name('payment.report.export');
 Route::get('/free-trials', [BookingController::class, 'freeTrialList'])->name('free-trials.index');
 Route::get('/free-trials/export', [BookingController::class, 'exportFreeTrials'])->name('free-trials.export');
+
+});
 
 ///////////////////////////////   user 
 Route::get('/userlogin', [UserLoginController::class, 'show'])->name('userlogin')->middleware('desktop.redirect');
