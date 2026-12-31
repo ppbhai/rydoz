@@ -5,9 +5,10 @@
     const textDecoder = new TextDecoder();
     const MIN_ASSIGN_BATTERY_PERCENT = 10;
     const LIVE_STATS_INTERVAL_MS = 60000;
-    // In the background the app listens in short bursts about 5 seconds apart.
-    // Wait for one full round, so every scooter is in the report.
-    const HIDDEN_REPORT_DELAY_MS = 6000;
+    // In the background a scooter's readings can be 30-40 seconds apart, and the
+    // server clears the count after 2 minutes without a report.
+    const HIDDEN_REPORT_INTERVAL_MS = 30000;
+    const HIDDEN_SEEN_MS = 120000;
 
     let webDevice = null;
     let commandCharacteristic = null;
@@ -21,6 +22,8 @@
     let liveStatsTimer = null;
     let liveStatsReportTimeout = null;
     let lastLiveStatsReportAt = 0;
+    let hiddenReportRequest = null;
+    let listeningSince = Date.now();
     let nearbyScanKeepAliveTimer = null;
     const NEARBY_SCAN_RESTART_MS = 25000;
     let bluetoothEnablePrompted = false;
@@ -898,6 +901,7 @@
 
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden) {
+                listeningSince = Date.now();
                 restoreNativeSession();
                 keepNearbyScanRunning().catch(() => {});
             }
@@ -912,7 +916,8 @@
             return;
         }
 
-        const staleBefore = Date.now() - LIVE_STATS_INTERVAL_MS;
+        const hidden = document.hidden;
+        const staleBefore = Date.now() - (hidden ? HIDDEN_SEEN_MS : LIVE_STATS_INTERVAL_MS);
         const scooters = Array.from(nearbyScooters.values())
             .filter((scooter) => scooter.seenAt >= staleBefore)
             .map((scooter) => ({
@@ -921,17 +926,27 @@
                 charging: scooter.charging === true,
             }));
 
-        // An empty list while the app is in the background means that nothing is
-        // scanning, not that the scooters are off. Do not overwrite the last
-        // count with 0: the server clears it after 2 minutes without a report.
-        if (document.hidden && scooters.length === 0) {
+        // An empty list does not mean that the scooters are off while the app is
+        // in the background, or when it has just been opened and has not listened
+        // for a full minute yet. Do not overwrite the last count with 0: the
+        // server clears it after 2 minutes without a report.
+        if (scooters.length === 0 && (hidden || Date.now() - listeningSince < LIVE_STATS_INTERVAL_MS)) {
             return;
         }
 
         lastLiveStatsReportAt = Date.now();
 
+        // Android pauses a hidden page after a minute: only keepalive requests
+        // still leave it, and their answers wait until the app is opened. The
+        // browser limits unanswered ones, so close the previous report first.
+        hiddenReportRequest?.abort();
+        const request = hidden ? new AbortController() : null;
+        hiddenReportRequest = request;
+
         await fetch(url, {
             method: 'POST',
+            keepalive: hidden,
+            signal: request?.signal,
             credentials: 'same-origin',
             headers: {
                 'Content-Type': 'application/json',
@@ -941,6 +956,10 @@
             },
             body: JSON.stringify({ scooters }),
         }).catch((error) => {
+            if (request?.signal.aborted) {
+                return; // Closed above, because a newer report replaced it.
+            }
+
             lastLiveStatsReportAt = 0; // Not delivered: the next reading may retry.
             throw error;
         });
@@ -960,14 +979,16 @@
     }
 
     // Background Monitoring keeps sending readings while staff use another app.
-    // Report from those readings, not from a page timer: Android can delay the
-    // timers of a hidden page, and one report a minute is enough.
-    function scheduleHiddenLiveStatsReport() {
-        if (liveStatsReportTimeout || Date.now() - lastLiveStatsReportAt < LIVE_STATS_INTERVAL_MS) {
+    // Report directly from a reading and never from a page timer: Android stops
+    // all timers of a hidden page after about a minute.
+    function reportHiddenLiveStats() {
+        if (Date.now() - lastLiveStatsReportAt < HIDDEN_REPORT_INTERVAL_MS) {
             return;
         }
 
-        scheduleLiveStatsReport(HIDDEN_REPORT_DELAY_MS);
+        reportLiveStats().catch((error) => {
+            console.warn('Live scooter stats could not be reported.', error);
+        });
     }
 
     function startLiveStatsReporting() {
@@ -1363,7 +1384,7 @@
             renderNearbyScooters();
 
             if (document.hidden) {
-                scheduleHiddenLiveStatsReport();
+                reportHiddenLiveStats();
             } else {
                 scheduleLiveStatsReport();
             }
@@ -1400,7 +1421,12 @@
         startLiveStatsReporting();
 
         window.setInterval(() => {
-            const staleBefore = Date.now() - 30000;
+            if (document.hidden) {
+                return;
+            }
+
+            // Readings of a nearby scooter can be 30-40 seconds apart.
+            const staleBefore = Date.now() - LIVE_STATS_INTERVAL_MS;
             let changed = false;
 
             nearbyScooters.forEach((scooter, scooterId) => {
