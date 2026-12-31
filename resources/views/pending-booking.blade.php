@@ -7,6 +7,13 @@
                 <h4 class="fs-18 fw-semibold m-0">Active Bookings</h4>
             </div>
 
+            @if (session('success'))
+                <div class="alert alert-success">{{ session('success') }}</div>
+            @endif
+            @if (session('error'))
+                <div class="alert alert-danger">{{ session('error') }}</div>
+            @endif
+
             <div class="card mb-3">
                 <div class="card-body">
                     <form method="GET" action="{{ route('booking.pending') }}" class="row g-3 align-items-end">
@@ -47,33 +54,48 @@
                             <thead>
                                 <tr>
                                     <th>#</th>
+                                    <th>Booking ID</th>
                                     <th>Branch</th>
                                     <th>Name</th>
                                     <th>Mobile</th>
                                     <th>Sent OTP</th>
                                     <th>Status</th>
-                                    <th>Vehicles</th>
+                                    <th>Vehicle</th>
+                                    <th>Vehicle ID</th>
                                     <th>ID Proof</th>
                                     <th>Created</th>
+                                    <th>Action</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                @foreach ($bookings as $index => $booking)
-                                    <tr>
-                                        <td>{{ $index + 1 }}</td>
-                                        <td>{{ $booking->branchRelation?->name ?: $booking->branch_name ?: $booking->branch ?: '-' }}</td>
-                                        <td>{{ $booking->name }}</td>
-                                        <td>{{ $booking->mobile }}</td>
-                                        <td>{{ $booking->otp ?: '-' }}</td>
-                                        <td>{{ ucwords(str_replace('_', ' ', $booking->status)) }}</td>
-                                        <td>
-                                            @foreach ($booking->rides->groupBy('vehicle_name') as $vehicleName => $rides)
-                                                <div>{{ $vehicleName }} x {{ $rides->count() }}</div>
-                                            @endforeach
-                                        </td>
-                                        <td>{{ $booking->document_type ?: 'Not selected' }}</td>
-                                        <td>{{ $booking->created_at?->format('d M Y h:i A') }}</td>
-                                    </tr>
+                                @php $rowNumber = 1; @endphp
+                                @foreach ($bookings as $booking)
+                                    {{-- One row per vehicle; a booking without vehicles yet still gets a row. --}}
+                                    @foreach ($booking->rides->all() ?: [null] as $ride)
+                                        <tr>
+                                            <td>{{ $rowNumber++ }}</td>
+                                            <td>{{ $booking->id }}</td>
+                                            <td>{{ $booking->branchRelation?->name ?: $booking->branch_name ?: $booking->branch ?: '-' }}</td>
+                                            <td>{{ $booking->name }}</td>
+                                            <td>{{ $booking->mobile }}</td>
+                                            <td>{{ $booking->otp ?: '-' }}</td>
+                                            <td>{{ ucwords(str_replace('_', ' ', $ride ? \App\Models\Booking::statusForRides(collect([$ride])) : $booking->status)) }}</td>
+                                            <td>{{ $ride?->vehicle_name ?: '-' }}</td>
+                                            <td>{{ $ride?->ride_number ?: '-' }}</td>
+                                            <td>{{ $booking->document_type ?: 'Not selected' }}</td>
+                                            <td>{{ $booking->created_at?->format('d M Y h:i A') }}</td>
+                                            <td>
+                                                @if ($ride?->status === 'pending')
+                                                    <form action="{{ route('booking.pending.ride.delete', $ride) }}" method="POST" class="d-inline" onsubmit="return confirm('Delete this vehicle from the booking? If it is the only vehicle, the whole booking is cancelled.');">
+                                                        @csrf
+                                                        <button type="submit" class="btn btn-sm btn-danger">Delete</button>
+                                                    </form>
+                                                @else
+                                                    -
+                                                @endif
+                                            </td>
+                                        </tr>
+                                    @endforeach
                                 @endforeach
                             </tbody>
                         </table>

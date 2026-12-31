@@ -47,7 +47,7 @@
                                 {{-- <div class="text-muted small">{{ $booking->mobile }}</div> --}}
                                 <div class="booking-meta">
                                     {{-- <span>Booking #{{ $booking->id }}</span> --}}
-                                    <span>{{ $booking->paid_at ? $booking->paid_at->format('d F Y, h:i A') : '-' }}</span>
+                                    <span>{{ $completedRides->max('paid_at')?->format('d F Y, h:i A') ?: '-' }}</span>
                                 </div>
                             </div>
                             <div class="booking-summary">

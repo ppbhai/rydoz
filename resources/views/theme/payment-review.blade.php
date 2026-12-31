@@ -27,8 +27,8 @@
             <div class="stack-sm" style="border-radius:10px">
                 @forelse ($payments as $booking)
                     @php
-                        $finishedRides = $booking->rides->where('status', 'finished')->values();
-                        $subtotal = (float) $finishedRides->sum('charge');
+                        // Only the completed vehicles are loaded here; the others are just counted.
+                        $subtotal = (float) $booking->rides->sum('charge');
                         $vehicleSummary = $booking->rides
                             ->groupBy('vehicle_name')
                             ->map(
@@ -47,7 +47,7 @@
                     <a href="{{ route('payments.show', $booking) }}" class="accordion-card soft-accent-card"
                         style="display:block;" data-payment-card
                         data-search-text="{{ strtolower($booking->name . ' ' . $booking->mobile . ' ' . strip_tags($vehicleSummary) . ' ' . $booking->rides->pluck('ride_number')->filter()->implode(' ')) }}">
-                        <div class="accordion-toggle">
+                        <div class="accordion-toggle" style="background:#FFEDE3;">
                             <div>
                                 <div>{{ $booking->name }}@if ($booking->document_type)
                                         ({{ $booking->document_type }})
@@ -59,6 +59,9 @@
                                 </div>
                             </div>
                             <div class="booking-summary">
+                                @if ($booking->open_rides_count > 0)
+                                    <span style="font-size:15px; color:#E5A900;">{{ $booking->open_rides_count }} pending</span>
+                                @endif
                                 {!! $vehicleSummary !!}
                                 <p style="font-weight: bold; font-size:15px; color:#FE5100;">
                                     {{ number_format($subtotal, 0) }}/-</p>

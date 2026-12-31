@@ -70,37 +70,36 @@
                             </thead>
                             <tbody>
                                 @php $rowNumber = 1; @endphp
-                                @foreach ($bookings as $booking)
-                                    @foreach ($booking->rides as $ride)
-                                        @php
-                                            $rideFinalAmount = (float) ($ride->final_charge ?: $ride->charge);
-                                            $usedBattery = $ride->assign_battery_percent !== null && $ride->complete_battery_percent !== null
-                                                ? max(0, (int) $ride->assign_battery_percent - (int) $ride->complete_battery_percent)
-                                                : null;
-                                        @endphp
-                                        <tr>
-                                            <td>{{ $rowNumber++ }}</td>
-                                            <td>{{ $booking->branchRelation?->name ?: $booking->branch_name ?: $booking->branch ?: '-' }}</td>
-                                            <td>{{ $booking->id }}</td>
-                                            <td>{{ ($booking->paid_at ?: $booking->created_at)?->format('d M Y h:i A') }}</td>
-                                            <td>{{ $booking->name }}</td>
-                                            <td>{{ $booking->mobile }}</td>
-                                            <td>{{ $ride->vehicle_name ?: '-' }}</td>
-                                            <td>{{ $ride->ride_number ?: '-' }}</td>
-                                            <td>{{ $ride->start_time ? $ride->start_time->format('d M Y h:i A') : '-' }}</td>
-                                            <td>{{ $ride->actual_minutes ? $ride->actual_minutes . ' min' : '-' }}</td>
-                                            <td>{{ $ride->actual_scooter_on_seconds !== null ? gmdate('H:i:s', (int) $ride->actual_scooter_on_seconds) : '-' }}</td>
-                                            <td>{{ $ride->assign_battery_percent !== null ? $ride->assign_battery_percent . '%' : '-' }}</td>
-                                            <td>{{ $ride->complete_battery_percent !== null ? $ride->complete_battery_percent . '%' : '-' }}</td>
-                                            <td>{{ $usedBattery !== null ? $usedBattery . '%' : '-' }}</td>
-                                            <td>{{ $ride->trip_distance_km !== null ? number_format((float) $ride->trip_distance_km, 3) . ' km' : '-' }}</td>
-                                            <td>{{ $ride->average_speed_kph !== null ? number_format((float) $ride->average_speed_kph, 2) . ' km/h' : '-' }}</td>
-                                            <td>{{ number_format($ride->charge, 0) }}</td>
-                                            <td>{{ number_format($ride->discount_amount, 0) }}</td>
-                                            <td>{{ number_format($rideFinalAmount, 0) }}</td>
-                                            <td>{{ $booking->payment_method ?: '-' }}</td>
-                                        </tr>
-                                    @endforeach
+                                @foreach ($rides as $ride)
+                                    @php
+                                        $booking = $ride->booking;
+                                        $rideFinalAmount = (float) $ride->final_charge;
+                                        $usedBattery = $ride->assign_battery_percent !== null && $ride->complete_battery_percent !== null
+                                            ? max(0, (int) $ride->assign_battery_percent - (int) $ride->complete_battery_percent)
+                                            : null;
+                                    @endphp
+                                    <tr>
+                                        <td>{{ $rowNumber++ }}</td>
+                                        <td>{{ $booking->branchRelation?->name ?: $booking->branch_name ?: $booking->branch ?: '-' }}</td>
+                                        <td>{{ $booking->id }}</td>
+                                        <td>{{ $ride->paid_at->format('d M Y h:i A') }}</td>
+                                        <td>{{ $booking->name }}</td>
+                                        <td>{{ $booking->mobile }}</td>
+                                        <td>{{ $ride->vehicle_name ?: '-' }}</td>
+                                        <td>{{ $ride->ride_number ?: '-' }}</td>
+                                        <td>{{ $ride->start_time ? $ride->start_time->format('d M Y h:i A') : '-' }}</td>
+                                        <td>{{ $ride->actual_minutes ? $ride->actual_minutes . ' min' : '-' }}</td>
+                                        <td>{{ $ride->actual_scooter_on_seconds !== null ? gmdate('H:i:s', (int) $ride->actual_scooter_on_seconds) : '-' }}</td>
+                                        <td>{{ $ride->assign_battery_percent !== null ? $ride->assign_battery_percent . '%' : '-' }}</td>
+                                        <td>{{ $ride->complete_battery_percent !== null ? $ride->complete_battery_percent . '%' : '-' }}</td>
+                                        <td>{{ $usedBattery !== null ? $usedBattery . '%' : '-' }}</td>
+                                        <td>{{ $ride->trip_distance_km !== null ? number_format((float) $ride->trip_distance_km, 3) . ' km' : '-' }}</td>
+                                        <td>{{ $ride->average_speed_kph !== null ? number_format((float) $ride->average_speed_kph, 2) . ' km/h' : '-' }}</td>
+                                        <td>{{ number_format($ride->charge, 0) }}</td>
+                                        <td>{{ number_format($ride->discount_amount, 0) }}</td>
+                                        <td>{{ number_format($rideFinalAmount, 0) }}</td>
+                                        <td>{{ $ride->payment_method ?: '-' }}</td>
+                                    </tr>
                                 @endforeach
                             </tbody>
                         </table>

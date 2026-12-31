@@ -17,6 +17,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class RideFlowController extends Controller
@@ -36,12 +37,11 @@ class RideFlowController extends Controller
             ->count();
         $paymentReadyCount = $this->branchBookings()
             ->whereHas('rides', fn ($query) => $query->where('status', 'finished'))
-            ->whereDoesntHave('rides', fn ($query) => $query->where('status', '!=', 'finished'))
             ->count();
-        $todayCollection = $this->branchBookings()
-            ->where('status', 'completed')
+        $todayCollection = BookingRide::query()
             ->whereDate('paid_at', today())
-            ->sum('final_amount');
+            ->whereHas('booking', fn ($query) => $query->where('branch_id', $branch->id))
+            ->sum('final_charge');
 
         $search = trim((string) request('search', ''));
         $openBookingId = (int) request('booking', 0);
@@ -438,6 +438,11 @@ class RideFlowController extends Controller
         $this->ensureBookingBelongsToUserBranch($booking);
         abort_unless($booking->is_verified, 404);
 
+        // Saving again recreates every vehicle, which would erase started rides and collected payments.
+        if ($booking->rides()->where('status', '!=', 'pending')->exists()) {
+            return redirect()->route('index')->with('error', 'This booking has already started, so its vehicles cannot be changed.');
+        }
+
         $branch = $this->currentBranch();
         abort_unless($branch, 403);
 
@@ -647,10 +652,8 @@ class RideFlowController extends Controller
             'status' => 'ongoing',
         ]);
 
-        $booking = $ride->booking->fresh('rides');
-        $booking->update([
-            'status' => $this->resolveBookingStatus($booking->rides),
-        ]);
+        $booking = $ride->booking;
+        $booking->refreshFromRides();
 
         $redirectParams = [];
         $returnSearch = trim((string) ($validated['return_search'] ?? ''));
@@ -868,12 +871,7 @@ class RideFlowController extends Controller
             ]);
         }
 
-        $booking->load('rides');
-        $booking->update([
-            'status' => $this->resolveBookingStatus($booking->rides),
-            'total_amount' => (float) $booking->rides()->sum('charge'),
-            'final_amount' => (float) $booking->rides->sum(fn (BookingRide $item) => $item->final_charge ?? $item->charge),
-        ]);
+        $booking->refreshFromRides();
 
         return redirect()->route('ongoing')->with('success', 'Ride completed successfully.');
     }
@@ -884,9 +882,9 @@ class RideFlowController extends Controller
 
         $search = trim((string) request('search', ''));
         $payments = $this->branchBookings()
-            ->with(['rides' => fn ($query) => $query->orderBy('id')])
+            ->with(['rides' => fn ($query) => $query->where('status', 'finished')->orderBy('id')])
+            ->withCount(['rides as open_rides_count' => fn ($query) => $query->whereIn('status', ['pending', 'ongoing'])])
             ->whereHas('rides', fn ($query) => $query->where('status', 'finished'))
-            ->whereDoesntHave('rides', fn ($query) => $query->where('status', '!=', 'finished'))
             ->when($search !== '', function ($query) use ($search) {
                 $query->where(function ($innerQuery) use ($search) {
                     $innerQuery
@@ -914,11 +912,16 @@ class RideFlowController extends Controller
     {
         $this->ensureUserLoggedIn();
         $this->ensureBookingBelongsToUserBranch($booking);
-        $booking->load(['rides' => fn ($query) => $query->orderBy('id')]);
+        $payableRides = $booking->rides()->where('status', 'finished')->orderBy('id')->get();
 
-        if (!$this->bookingReadyForPayment($booking->rides)) {
+        if ($payableRides->isEmpty()) {
             return redirect()->route('payments.collect')->with('error', 'This booking is not ready for payment.');
         }
+
+        // "Collect Payment" on the On Going Ride page opens this page for one vehicle.
+        $selectedRideIds = $payableRides->contains('id', (int) request('ride'))
+            ? [(int) request('ride')]
+            : $payableRides->pluck('id')->all();
 
         $discountReasons = DiscountReason::query()
             ->where('is_active', true)
@@ -930,27 +933,15 @@ class RideFlowController extends Controller
             ->orderBy('reason')
             ->get();
 
-        $payableRides = $booking->rides->where('status', 'finished')->values();
-
-        $rideCountSummary = $payableRides
-            ->groupBy('vehicle_name')
-            ->map(fn (Collection $rides, string $vehicleName) => $rides->count() . ' ' . $vehicleName)
-            ->values()
-            ->implode(', ');
-
         $subtotal = (float) $payableRides->sum('charge');
-        $totalDiscount = (float) $payableRides->sum('discount_amount');
-        $finalTotal = max($subtotal - $totalDiscount, 0);
 
         return view('theme.payment-detail', compact(
             'booking',
             'payableRides',
+            'selectedRideIds',
             'discountReasons',
             'blacklistReasons',
-            'rideCountSummary',
-            'subtotal',
-            'totalDiscount',
-            'finalTotal'
+            'subtotal'
         ));
     }
 
@@ -958,22 +949,38 @@ class RideFlowController extends Controller
     {
         $this->ensureUserLoggedIn();
         $this->ensureBookingBelongsToUserBranch($booking);
-        $booking->load('rides');
-
-        if (!$this->bookingReadyForPayment($booking->rides)) {
-            return redirect()->route('payments.collect')->with('error', 'This booking is not ready for payment.');
-        }
 
         $validated = $request->validate([
+            'ride_ids' => ['required', 'array'],
+            'ride_ids.*' => ['integer', 'distinct'],
             'discount_ride_id' => ['nullable', 'integer'],
             'discount_reason_id' => ['nullable', 'exists:discount_reasons,id'],
             'discount_amount' => ['nullable', 'numeric', 'min:0'],
             'blacklist_reason_id' => ['nullable', 'exists:blacklist_reasons,id'],
             'payment_method' => ['required', 'in:cash,online'],
             'blacklist_reason' => ['nullable'],
+        ], [
+            'ride_ids.required' => 'Select at least one vehicle.',
         ]);
 
-        $payableRides = $booking->rides->where('status', 'finished')->values();
+        return DB::transaction(fn () => $this->collectForRides($booking, $validated));
+    }
+
+    /** Collect the payment of the chosen vehicles. The others of the booking stay open. */
+    protected function collectForRides(Booking $booking, array $validated): RedirectResponse
+    {
+        // Locked, so a double tap cannot collect the same vehicle twice.
+        $payableRides = $booking->rides()
+            ->whereIn('id', $validated['ride_ids'])
+            ->where('status', 'finished')
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        if ($payableRides->count() !== count($validated['ride_ids'])) {
+            return redirect()->route('payments.collect')->with('error', 'Payment is already collected for this vehicle.');
+        }
+
         $subtotal = (float) $payableRides->sum('charge');
         $selectedRideId = (int) ($validated['discount_ride_id'] ?? 0);
         $reasonId = $validated['discount_reason_id'] ?? null;
@@ -999,7 +1006,7 @@ class RideFlowController extends Controller
             return back()->withInput()->with('error', 'Discount amount cannot be greater than the total payment.');
         }
 
-        $totalDiscount = 0.0;
+        $paidAt = now();
 
         foreach ($payableRides as $ride) {
             $discountAmount = 0.0;
@@ -1013,24 +1020,14 @@ class RideFlowController extends Controller
                 'discount_reason' => $discountAmount > 0 ? $reason : null,
                 'discount_amount' => $discountAmount,
                 'final_charge' => $finalCharge,
+                'payment_method' => $validated['payment_method'],
+                'paid_at' => $paidAt,
                 'status' => 'completed',
             ]);
-
-            $totalDiscount += $discountAmount;
         }
 
-        $booking->refresh()->load('rides');
-        $resolvedStatus = $this->resolveBookingStatus($booking->rides);
-        $booking->update([
-            'discount_reason' => $resolvedStatus === 'completed' ? null : $booking->discount_reason,
-            'blacklist_reason' => $blacklistReason ?? null,
-            'discount_amount' => (float) $booking->rides->sum('discount_amount'),
-            'total_amount' => (float) $booking->rides->sum('charge'),
-            'final_amount' => (float) $booking->rides->sum(fn (BookingRide $item) => $item->final_charge ?? $item->charge),
-            'payment_method' => $resolvedStatus === 'completed' ? $validated['payment_method'] : null,
-            'paid_at' => $resolvedStatus === 'completed' ? now() : null,
-            'status' => $resolvedStatus,
-        ]);
+        $booking->update(['blacklist_reason' => $blacklistReason]);
+        $booking->refreshFromRides();
 
         return redirect()->route('payments.collect')
             ->with('success', 'Payment collected successfully.')
@@ -1041,25 +1038,25 @@ class RideFlowController extends Controller
     {
         $this->ensureUserLoggedIn();
 
-        $todayPayments = $this->branchBookings()
-            ->with('rides')
-            ->where('status', 'completed')
+        $branch = $this->currentBranch();
+        abort_unless($branch, 403);
+
+        // Counted per vehicle: another vehicle of the same booking may still be unpaid.
+        $paidRides = BookingRide::query()
             ->whereDate('paid_at', today())
-            ->orderBy('paid_at')
-            ->orderBy('id')
+            ->whereHas('booking', fn ($query) => $query->where('branch_id', $branch->id))
             ->get();
 
-        $rideCounts = $todayPayments
-            ->flatMap(fn (Booking $booking) => $booking->rides)
+        $rideCounts = $paidRides
             ->groupBy('vehicle_name')
             ->map(fn (Collection $rides) => $rides->count())
             ->sortKeys();
 
-        $totalAmount = (float) $todayPayments->sum('total_amount');
-        $discountTotal = (float) $todayPayments->sum('discount_amount');
-        $todayTotal = (float) $todayPayments->sum('final_amount');
-        $cashTotal = (float) $todayPayments->where('payment_method', 'cash')->sum('final_amount');
-        $onlineTotal = (float) $todayPayments->where('payment_method', 'online')->sum('final_amount');
+        $totalAmount = (float) $paidRides->sum('charge');
+        $discountTotal = (float) $paidRides->sum('discount_amount');
+        $todayTotal = (float) $paidRides->sum('final_charge');
+        $cashTotal = (float) $paidRides->where('payment_method', 'cash')->sum('final_charge');
+        $onlineTotal = (float) $paidRides->where('payment_method', 'online')->sum('final_charge');
         $totalRideCount = (int) $rideCounts->sum();
 
         return view('theme.today-payment', compact(
@@ -1080,7 +1077,8 @@ class RideFlowController extends Controller
         $search = trim((string) request('search', ''));
         $bookings = $this->branchBookings()
             ->with(['rides' => fn ($query) => $query->where('status', 'completed')->orderBy('id')])
-            ->whereHas('rides', fn ($query) => $query->where('status', 'completed')->where('updated_at', '>=', now()->subDay()))
+            ->withMax('rides', 'paid_at')
+            ->whereHas('rides', fn ($query) => $query->where('status', 'completed')->where('paid_at', '>=', now()->subDay()))
             ->when($search !== '', function ($query) use ($search) {
                 $query->where(function ($innerQuery) use ($search) {
                     $innerQuery
@@ -1093,7 +1091,7 @@ class RideFlowController extends Controller
                         });
                 });
             })
-            ->orderByDesc('paid_at')
+            ->orderByDesc('rides_max_paid_at')
             ->get();
 
         return view('theme.completed-bookings', compact('bookings', 'search'));
@@ -1279,12 +1277,8 @@ class RideFlowController extends Controller
             'status' => 'finished',
         ]);
 
-        $booking = $ride->booking->fresh('rides');
-        $booking->update([
-            'status' => $this->resolveBookingStatus($booking->rides),
-            'total_amount' => (float) $booking->rides->sum('charge'),
-            'final_amount' => (float) $booking->rides->sum(fn (BookingRide $item) => $item->final_charge ?? $item->charge),
-        ]);
+        $booking = $ride->booking;
+        $booking->refreshFromRides();
 
         return $booking;
     }
@@ -1357,29 +1351,6 @@ class RideFlowController extends Controller
         }
 
         return $seconds;
-    }
-
-    protected function bookingReadyForPayment(Collection $rides): bool
-    {
-        return $rides->isNotEmpty()
-            && $rides->every(fn (BookingRide $ride) => $ride->status === 'finished');
-    }
-
-    protected function resolveBookingStatus(Collection $rides): string
-    {
-        if ($rides->contains(fn (BookingRide $item) => $item->status === 'pending')) {
-            return 'pending';
-        }
-
-        if ($rides->contains(fn (BookingRide $item) => $item->status === 'ongoing')) {
-            return 'ongoing';
-        }
-
-        if ($rides->contains(fn (BookingRide $item) => $item->status === 'finished')) {
-            return 'payment_pending';
-        }
-
-        return 'completed';
     }
 
     protected function rideNumberAlreadyAssigned(int $branchId, ?int $branchVehicleId, string $rideNumber, ?int $ignoreRideId = null): bool

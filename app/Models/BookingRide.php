@@ -31,6 +31,8 @@ class BookingRide extends Model
         'discount_reason',
         'discount_amount',
         'final_charge',
+        'payment_method',
+        'paid_at',
         'status',
     ];
 
@@ -49,6 +51,7 @@ class BookingRide extends Model
             'actual_scooter_on_seconds' => 'integer',
             'discount_amount' => 'decimal:2',
             'final_charge' => 'decimal:2',
+            'paid_at' => 'datetime',
         ];
     }
 

@@ -3,20 +3,23 @@
 namespace App\Http\Controllers;
 
 use App\Models\Booking;
+use App\Models\BookingRide;
 use App\Models\Branch;
 use App\Models\BranchVehicle;
 use App\Models\FreeTrial;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class BookingController extends Controller
 {
     public function bookingList(Request $request)
     {
-        $bookings = $this->completedBookingQuery($request)->get();
+        $rides = $this->paidRideQuery($request)->get();
         $branches = Branch::orderBy('name')->get();
 
-        return view('complete-booking', compact('bookings', 'branches'));
+        return view('complete-booking', compact('rides', 'branches'));
     }
 
     public function pendingBookingList(Request $request)
@@ -27,33 +30,52 @@ class BookingController extends Controller
         return view('pending-booking', compact('bookings', 'branches'));
     }
 
+    /** Remove one vehicle that is not assigned yet. The other vehicles of the booking stay. */
+    public function deletePendingRide(BookingRide $ride): RedirectResponse
+    {
+        $deleted = DB::transaction(function () use ($ride) {
+            // Checked by the delete itself, because staff may assign the vehicle at this moment.
+            if (!BookingRide::whereKey($ride->id)->where('status', 'pending')->delete()) {
+                return false;
+            }
+
+            $ride->booking->refreshFromRides();
+
+            return true;
+        });
+
+        return $deleted
+            ? back()->with('success', $ride->vehicle_name . ' deleted from the booking of ' . $ride->booking->name . '.')
+            : back()->with('error', $ride->vehicle_name . ' is already assigned, so it cannot be deleted.');
+    }
+
     public function discountedBookingList(Request $request)
     {
-        $bookings = $this->discountedBookingQuery($request)->get();
+        $rides = $this->discountedRideQuery($request)->get();
         $branches = Branch::orderBy('name')->get();
 
-        return view('discounted-booking', compact('bookings', 'branches'));
+        return view('discounted-booking', compact('rides', 'branches'));
     }
 
     public function exportCompletedBookings(Request $request): StreamedResponse
     {
-        $bookings = $this->completedBookingQuery($request)->get();
+        $rides = $this->paidRideQuery($request)->get();
 
-        return $this->streamBookingsCsv($bookings, 'completed-bookings-' . now()->format('Ymd-His') . '.csv', true);
+        return $this->streamPaidRidesCsv($rides, 'completed-bookings-' . now()->format('Ymd-His') . '.csv');
     }
 
     public function exportPendingBookings(Request $request): StreamedResponse
     {
         $bookings = $this->pendingBookingQuery($request)->get();
 
-        return $this->streamBookingsCsv($bookings, 'pending-bookings-' . now()->format('Ymd-His') . '.csv', false, true);
+        return $this->streamPendingBookingsCsv($bookings, 'pending-bookings-' . now()->format('Ymd-His') . '.csv');
     }
 
     public function exportDiscountedBookings(Request $request): StreamedResponse
     {
-        $bookings = $this->discountedBookingQuery($request)->get();
+        $rides = $this->discountedRideQuery($request)->get();
 
-        return $this->streamBookingsCsv($bookings, 'discounted-bookings-' . now()->format('Ymd-His') . '.csv', true);
+        return $this->streamPaidRidesCsv($rides, 'discounted-bookings-' . now()->format('Ymd-His') . '.csv');
     }
 
     public function paymentReport(Request $request)
@@ -160,12 +182,16 @@ class BookingController extends Controller
         ]);
     }
 
-    protected function paymentReportQuery(Request $request)
+    /**
+     * Paid vehicles. A vehicle is listed as soon as it is paid, also when other
+     * vehicles of the same booking are still open.
+     */
+    protected function paidRideQuery(Request $request)
     {
-        return Booking::with(['rides', 'branchRelation'])
-            ->where('status', 'completed')
+        return BookingRide::with('booking.branchRelation')
+            ->whereNotNull('paid_at')
             ->when($request->filled('branch_id') && $request->branch_id !== 'all', function ($query) use ($request) {
-                $query->where('branch_id', $request->branch_id);
+                $query->whereHas('booking', fn ($booking) => $booking->where('branch_id', $request->branch_id));
             })
             ->when($request->filled('from_date'), function ($query) use ($request) {
                 $query->whereDate('paid_at', '>=', $this->limitedReportDate($request->from_date));
@@ -174,12 +200,20 @@ class BookingController extends Controller
                 $query->whereDate('paid_at', '<=', $this->limitedReportDate($request->to_date));
             })
             ->latest('paid_at')
-            ->latest('id');
+            ->latest('booking_id')
+            ->orderBy('id');
+    }
+
+    protected function discountedRideQuery(Request $request)
+    {
+        return $this->paidRideQuery($request)
+            ->whereHas('booking', fn ($booking) => $booking->where('discount_amount', '>', 0));
     }
 
     protected function allBookingReportQuery(Request $request)
     {
         return Booking::query()
+            ->where('status', '!=', 'cancelled')
             ->when($request->filled('branch_id') && $request->branch_id !== 'all', function ($query) use ($request) {
                 $query->where('branch_id', $request->branch_id);
             })
@@ -196,9 +230,10 @@ class BookingController extends Controller
             });
     }
 
+    /** Bookings with every vehicle paid. */
     protected function completedBookingQuery(Request $request)
     {
-        return Booking::with(['rides', 'branchRelation'])
+        return Booking::query()
             ->where('status', 'completed')
             ->when($request->filled('branch_id') && $request->branch_id !== 'all', function ($query) use ($request) {
                 $query->where('branch_id', $request->branch_id);
@@ -229,9 +264,10 @@ class BookingController extends Controller
         return min((string) $date, today()->toDateString());
     }
 
+    /** Open bookings with only their unpaid vehicles; the paid ones are in the completed list. */
     protected function pendingBookingQuery(Request $request)
     {
-        return Booking::with(['rides', 'branchRelation'])
+        return Booking::with(['rides' => fn ($query) => $query->whereNull('paid_at')->orderBy('id'), 'branchRelation'])
             ->whereIn('status', ['otp_pending', 'pending', 'ongoing', 'payment_pending'])
             ->when($request->filled('branch_id') && $request->branch_id !== 'all', function ($query) use ($request) {
                 $query->where('branch_id', $request->branch_id);
@@ -245,35 +281,16 @@ class BookingController extends Controller
             ->latest('id');
     }
 
-    protected function discountedBookingQuery(Request $request)
-    {
-        return Booking::with(['rides', 'branchRelation'])
-            ->where('status', 'completed')
-            ->where('discount_amount', '>', 0)
-            ->when($request->filled('branch_id') && $request->branch_id !== 'all', function ($query) use ($request) {
-                $query->where('branch_id', $request->branch_id);
-            })
-            ->when($request->filled('from_date'), function ($query) use ($request) {
-                $query->whereDate('paid_at', '>=', $this->limitedReportDate($request->from_date));
-            })
-            ->when($request->filled('to_date'), function ($query) use ($request) {
-                $query->whereDate('paid_at', '<=', $this->limitedReportDate($request->to_date));
-            })
-            ->latest('paid_at')
-            ->latest('id');
-    }
-
     protected function paymentReportData(Request $request): array
     {
-        $payments = $this->paymentReportQuery($request)->get();
-        $rides = $payments->flatMap(fn (Booking $booking) => $booking->rides);
+        $rides = $this->paidRideQuery($request)->get();
 
         return [
-            'payments' => $payments,
-            'totalAmount' => (float) $payments->sum('final_amount'),
-            'onlineAmount' => (float) $payments->where('payment_method', 'online')->sum('final_amount'),
-            'cashAmount' => (float) $payments->where('payment_method', 'cash')->sum('final_amount'),
-            'discountAmount' => (float) $payments->sum('discount_amount'),
+            'rides' => $rides,
+            'totalAmount' => (float) $rides->sum('final_charge'),
+            'onlineAmount' => (float) $rides->where('payment_method', 'online')->sum('final_charge'),
+            'cashAmount' => (float) $rides->where('payment_method', 'cash')->sum('final_charge'),
+            'discountAmount' => (float) $rides->sum('discount_amount'),
             'totalRideCount' => $rides->count(),
             'vehicleBookingCounts' => $rides
                 ->groupBy('vehicle_name')
@@ -282,174 +299,132 @@ class BookingController extends Controller
             'totalBookingCount' => $this->allBookingReportQuery($request)->count(),
             'pendingBookingCount' => $this->pendingBookingQuery($request)->count(),
             'completedBookingCount' => $this->completedBookingQuery($request)->count(),
-            'discountedBookingCount' => $this->discountedBookingQuery($request)->count(),
+            'discountedBookingCount' => $this->discountedRideQuery($request)->reorder()->distinct()->count('booking_id'),
         ];
     }
 
-    protected function streamBookingsCsv($bookings, string $filename, bool $perRide = false, bool $includeOtp = false): StreamedResponse
+    /** One line per paid vehicle, for the completed and discounted lists. */
+    protected function streamPaidRidesCsv($rides, string $filename): StreamedResponse
     {
-        return response()->streamDownload(function () use ($bookings, $perRide, $includeOtp) {
+        return response()->streamDownload(function () use ($rides) {
             $handle = fopen('php://output', 'w');
 
-            $header = $perRide
-                ? [
-                    'No.',
-                    'Branch',
-                    'Booking ID',
-                    'Date',
-                    'Name',
-                    'Mobile No.',
-                ]
-                : [
-                    'Booking ID',
-                    'Branch',
-                    'Name',
-                    'Mobile',
-                ];
-
-            if ($includeOtp) {
-                $header[] = 'Sent OTP';
-            }
-
-            $header = $perRide
-                ? array_merge($header, [
-                    'Vehicle',
-                    'Vehicle ID',
-                    'Assign Ride Time',
-                    'Actual Time',
-                    'Actual Vehicle On Time',
-                    'Battery Percentage When Assign',
-                    'Battery Percentage When Complete',
-                    'Used Battery',
-                    'Total KM',
-                    'Average Speed',
-                    'Total Amount',
-                    'Discount',
-                    'Final Payment',
-                    'Payment Method',
-                ])
-                : array_merge($header, [
-                    'Status',
-                    'Vehicles',
-                    'Vehicle ID',
-                    'Actual Time',
-                    'Actual Vehicle On Time',
-                    'Total KM',
-                    'Average Speed',
-                    'Document Type',
-                    'Total Amount',
-                    'Discount Amount',
-                    'Discount Reason',
-                    'Final Amount',
-                    'Payment Method',
-                    'Created At',
-                    'Paid At',
-                ]);
-
-            fputcsv($handle, $header);
+            fputcsv($handle, [
+                'No.',
+                'Branch',
+                'Booking ID',
+                'Date',
+                'Name',
+                'Mobile No.',
+                'Vehicle',
+                'Vehicle ID',
+                'Assign Ride Time',
+                'Actual Time',
+                'Actual Vehicle On Time',
+                'Battery Percentage When Assign',
+                'Battery Percentage When Complete',
+                'Used Battery',
+                'Total KM',
+                'Average Speed',
+                'Total Amount',
+                'Discount',
+                'Final Payment',
+                'Payment Method',
+            ]);
 
             $rowNumber = 1;
 
-            foreach ($bookings as $booking) {
-                if ($perRide) {
-                    foreach ($booking->rides as $ride) {
-                        $usedBattery = $ride->assign_battery_percent !== null && $ride->complete_battery_percent !== null
-                            ? max(0, (int) $ride->assign_battery_percent - (int) $ride->complete_battery_percent)
-                            : null;
+            foreach ($rides as $ride) {
+                $booking = $ride->booking;
+                $usedBattery = $ride->assign_battery_percent !== null && $ride->complete_battery_percent !== null
+                    ? max(0, (int) $ride->assign_battery_percent - (int) $ride->complete_battery_percent)
+                    : null;
 
-                        $row = [
-                            $rowNumber++,
-                            $booking->branchRelation?->name ?: $booking->branch_name ?: $booking->branch ?: '-',
-                            $booking->id,
-                            ($booking->paid_at ?: $booking->created_at)?->format('Y-m-d H:i:s'),
-                            $booking->name,
-                            $booking->mobile,
-                        ];
-
-                        if ($includeOtp) {
-                            $row[] = $booking->otp ?: '-';
-                        }
-
-                        $row = array_merge($row, [
-                            $ride->vehicle_name ?: '-',
-                            $ride->ride_number ?: '-',
-                            $ride->start_time?->format('Y-m-d H:i:s') ?: '-',
-                            $ride->actual_minutes ? $ride->actual_minutes . ' min' : '-',
-                            $this->formatActualScooterOnTime($ride->actual_scooter_on_seconds),
-                            $ride->assign_battery_percent !== null ? $ride->assign_battery_percent . '%' : '-',
-                            $ride->complete_battery_percent !== null ? $ride->complete_battery_percent . '%' : '-',
-                            $usedBattery !== null ? $usedBattery . '%' : '-',
-                            $ride->trip_distance_km !== null ? number_format((float) $ride->trip_distance_km, 3, '.', '') : '-',
-                            $ride->average_speed_kph !== null ? number_format((float) $ride->average_speed_kph, 2, '.', '') : '-',
-                            number_format((float) $ride->charge, 2, '.', ''),
-                            number_format((float) $ride->discount_amount, 2, '.', ''),
-                            number_format((float) ($ride->final_charge ?: $ride->charge), 2, '.', ''),
-                            $booking->payment_method ?: '-',
-                        ]);
-
-                        fputcsv($handle, $row);
-                    }
-
-                    continue;
-                }
-
-                $vehicleSummary = $booking->rides
-                    ->groupBy('vehicle_name')
-                    ->map(fn ($rides, $vehicleName) => $vehicleName . ' x ' . $rides->count())
-                    ->values()
-                    ->implode(', ');
-
-                $rideNumbers = $booking->rides
-                    ->pluck('ride_number')
-                    ->filter()
-                    ->implode(', ');
-
-                $actualTimes = $booking->rides
-                    ->map(fn ($ride) => $ride->actual_minutes ? $ride->actual_minutes . ' min' : '-')
-                    ->implode(', ');
-
-                $actualScooterOnTimes = $booking->rides
-                    ->map(fn ($ride) => $this->formatActualScooterOnTime($ride->actual_scooter_on_seconds))
-                    ->implode(', ');
-
-                $tripDistances = $booking->rides
-                    ->map(fn ($ride) => $ride->trip_distance_km !== null ? number_format((float) $ride->trip_distance_km, 3, '.', '') . ' km' : '-')
-                    ->implode(', ');
-
-                $averageSpeeds = $booking->rides
-                    ->map(fn ($ride) => $ride->average_speed_kph !== null ? number_format((float) $ride->average_speed_kph, 2, '.', '') . ' km/h' : '-')
-                    ->implode(', ');
-
-                $row = [
-                    $booking->id,
+                fputcsv($handle, [
+                    $rowNumber++,
                     $booking->branchRelation?->name ?: $booking->branch_name ?: $booking->branch ?: '-',
+                    $booking->id,
+                    $ride->paid_at->format('Y-m-d H:i:s'),
                     $booking->name,
                     $booking->mobile,
-                ];
-
-                if ($includeOtp) {
-                    $row[] = $booking->otp ?: '-';
-                }
-
-                $row = array_merge($row, [
-                    $booking->status,
-                    $vehicleSummary,
-                    $rideNumbers,
-                    $actualTimes,
-                    $actualScooterOnTimes,
-                    $tripDistances,
-                    $averageSpeeds,
-                    $booking->document_type ?: 'Not selected',
-                    number_format((float) $booking->total_amount, 2, '.', ''),
-                    number_format((float) $booking->discount_amount, 2, '.', ''),
-                    $this->discountReasonSummary($booking),
-                    number_format((float) $booking->final_amount, 2, '.', ''),
-                    $booking->payment_method ?: '-',
-                    $booking->created_at?->format('Y-m-d H:i:s'),
-                    $booking->paid_at?->format('Y-m-d H:i:s'),
+                    $ride->vehicle_name ?: '-',
+                    $ride->ride_number ?: '-',
+                    $ride->start_time?->format('Y-m-d H:i:s') ?: '-',
+                    $ride->actual_minutes ? $ride->actual_minutes . ' min' : '-',
+                    $this->formatActualScooterOnTime($ride->actual_scooter_on_seconds),
+                    $ride->assign_battery_percent !== null ? $ride->assign_battery_percent . '%' : '-',
+                    $ride->complete_battery_percent !== null ? $ride->complete_battery_percent . '%' : '-',
+                    $usedBattery !== null ? $usedBattery . '%' : '-',
+                    $ride->trip_distance_km !== null ? number_format((float) $ride->trip_distance_km, 3, '.', '') : '-',
+                    $ride->average_speed_kph !== null ? number_format((float) $ride->average_speed_kph, 2, '.', '') : '-',
+                    number_format((float) $ride->charge, 2, '.', ''),
+                    number_format((float) $ride->discount_amount, 2, '.', ''),
+                    number_format((float) $ride->final_charge, 2, '.', ''),
+                    $ride->payment_method ?: '-',
                 ]);
+            }
 
-                fputcsv($handle, $row);
+            fclose($handle);
+        }, $filename, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+        ]);
+    }
+
+    /** One line per unpaid vehicle. A booking without vehicles yet still gets one line. */
+    protected function streamPendingBookingsCsv($bookings, string $filename): StreamedResponse
+    {
+        return response()->streamDownload(function () use ($bookings) {
+            $handle = fopen('php://output', 'w');
+
+            fputcsv($handle, [
+                'Booking ID',
+                'Branch',
+                'Name',
+                'Mobile',
+                'Sent OTP',
+                'Status',
+                'Vehicle',
+                'Vehicle ID',
+                'Actual Time',
+                'Actual Vehicle On Time',
+                'Total KM',
+                'Average Speed',
+                'Document Type',
+                'Total Amount',
+                'Discount Amount',
+                'Discount Reason',
+                'Final Amount',
+                'Payment Method',
+                'Created At',
+                'Paid At',
+            ]);
+
+            foreach ($bookings as $booking) {
+                foreach ($booking->rides->all() ?: [null] as $ride) {
+                    fputcsv($handle, [
+                        $booking->id,
+                        $booking->branchRelation?->name ?: $booking->branch_name ?: $booking->branch ?: '-',
+                        $booking->name,
+                        $booking->mobile,
+                        $booking->otp ?: '-',
+                        $ride ? Booking::statusForRides(collect([$ride])) : $booking->status,
+                        $ride?->vehicle_name ?: '-',
+                        $ride?->ride_number ?: '-',
+                        $ride?->actual_minutes ? $ride->actual_minutes . ' min' : '-',
+                        $this->formatActualScooterOnTime($ride?->actual_scooter_on_seconds),
+                        $ride?->trip_distance_km !== null ? number_format((float) $ride->trip_distance_km, 3, '.', '') . ' km' : '-',
+                        $ride?->average_speed_kph !== null ? number_format((float) $ride->average_speed_kph, 2, '.', '') . ' km/h' : '-',
+                        $booking->document_type ?: 'Not selected',
+                        number_format((float) $ride?->charge, 2, '.', ''),
+                        // Not paid yet, so there is no discount, method or payment date.
+                        '0.00',
+                        '-',
+                        number_format((float) $ride?->charge, 2, '.', ''),
+                        '-',
+                        $booking->created_at?->format('Y-m-d H:i:s'),
+                        null,
+                    ]);
+                }
             }
 
             fclose($handle);
@@ -498,42 +473,30 @@ class BookingController extends Controller
 
             $rowNumber = 1;
 
-            foreach ($reportData['payments'] as $payment) {
-                foreach ($payment->rides as $ride) {
-                    fputcsv($handle, [
-                        $rowNumber++,
-                        $payment->id,
-                        $payment->branchRelation?->name ?: $payment->branch_name ?: $payment->branch ?: '-',
-                        $payment->name,
-                        $payment->mobile,
-                        $ride->vehicle_name ?: '-',
-                        $ride->ride_number ?: '-',
-                        number_format((float) $ride->charge, 2, '.', ''),
-                        number_format((float) $ride->discount_amount, 2, '.', ''),
-                        number_format((float) ($ride->final_charge ?: $ride->charge), 2, '.', ''),
-                        $payment->payment_method ?: '-',
-                        $ride->discount_reason ?: ($payment->discount_reason ?: '-'),
-                        $payment->paid_at?->format('Y-m-d H:i:s'),
-                    ]);
-                }
+            foreach ($reportData['rides'] as $ride) {
+                $booking = $ride->booking;
+
+                fputcsv($handle, [
+                    $rowNumber++,
+                    $booking->id,
+                    $booking->branchRelation?->name ?: $booking->branch_name ?: $booking->branch ?: '-',
+                    $booking->name,
+                    $booking->mobile,
+                    $ride->vehicle_name ?: '-',
+                    $ride->ride_number ?: '-',
+                    number_format((float) $ride->charge, 2, '.', ''),
+                    number_format((float) $ride->discount_amount, 2, '.', ''),
+                    number_format((float) $ride->final_charge, 2, '.', ''),
+                    $ride->payment_method ?: '-',
+                    $ride->discount_reason ?: ($booking->discount_reason ?: '-'),
+                    $ride->paid_at->format('Y-m-d H:i:s'),
+                ]);
             }
 
             fclose($handle);
         }, $filename, [
             'Content-Type' => 'text/csv; charset=UTF-8',
         ]);
-    }
-
-    protected function discountReasonSummary(Booking $booking): string
-    {
-        $rideReasons = $booking->rides
-            ->filter(fn ($ride) => (float) $ride->discount_amount > 0 && filled($ride->discount_reason))
-            ->pluck('discount_reason')
-            ->unique()
-            ->values()
-            ->implode(', ');
-
-        return $rideReasons ?: ($booking->discount_reason ?: '-');
     }
 
     protected function formatActualScooterOnTime($seconds): string

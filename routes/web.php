@@ -144,6 +144,8 @@ Route::get('/booking-list', [BookingController::class, 'bookingList'])->name('bo
 Route::get('/booking-list/export', [BookingController::class, 'exportCompletedBookings'])->name('booking.list.export');
 Route::get('/pending-bookings', [BookingController::class, 'pendingBookingList'])->name('booking.pending');
 Route::get('/pending-bookings/export', [BookingController::class, 'exportPendingBookings'])->name('booking.pending.export');
+Route::post('/pending-bookings/ride/{ride}/delete', [BookingController::class, 'deletePendingRide'])->name('booking.pending.ride.delete')
+    ->missing(fn () => redirect()->route('booking.pending')->with('error', 'This vehicle is already deleted.'));
 Route::get('/discounted-bookings', [BookingController::class, 'discountedBookingList'])->name('booking.discounted');
 Route::get('/discounted-bookings/export', [BookingController::class, 'exportDiscountedBookings'])->name('booking.discounted.export');
 Route::get('/payment-report', [BookingController::class, 'paymentReport'])->name('payment.report');
@@ -189,7 +191,8 @@ Route::post('/verify-otp', [RideFlowController::class, 'verifyOtp'])->name('veri
 Route::get('/confirm-ride/{booking}', [RideFlowController::class, 'confirmRide'])->name('confirm-ride')->middleware('desktop.redirect');
 Route::post('/save-booking/{booking}', [RideFlowController::class, 'saveBooking'])->name('save-booking');
 Route::post('/assign-booking/{booking}', [RideFlowController::class, 'assignBooking'])->name('booking.assign');
-Route::post('/assign-ride/{ride}', [RideFlowController::class, 'assignSingleRide'])->name('ride.assign.single');
+Route::post('/assign-ride/{ride}', [RideFlowController::class, 'assignSingleRide'])->name('ride.assign.single')
+    ->missing(fn () => redirect()->route('index')->with('error', 'This vehicle was deleted from the booking by the admin.'));
 Route::get('/ongoing', [RideFlowController::class, 'ongoing'])->name('ongoing')->middleware('desktop.redirect');
 Route::post('/finish-booking/{booking}', [RideFlowController::class, 'finishBooking'])->name('booking.finish');
 Route::post('/finish-ride-number/{booking}', [RideFlowController::class, 'finishRideByNumber'])->name('ride.finish.number');

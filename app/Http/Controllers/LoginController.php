@@ -60,7 +60,7 @@ class LoginController extends Controller
         $totalCustomers = User::count();
         $taskPending = Booking::whereIn('status', ['pending', 'ongoing', 'payment_pending'])->count();
         $totalDeals = Booking::where('status', 'completed')->count();
-        $totalRevenue = (float) Booking::where('status', 'completed')->sum('final_amount');
+        $totalRevenue = (float) BookingRide::whereNotNull('paid_at')->sum('final_charge');
         $totalBranches = Branch::count();
         $totalVehicles = class_exists(BranchVehicle::class) ? (int) BranchVehicle::sum('quantity') : Vehicle::count();
         $branches = Branch::orderBy('name')->get();

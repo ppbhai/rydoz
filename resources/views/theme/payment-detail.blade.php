@@ -9,12 +9,13 @@
 
     <div class="app-shell">
         <div class="page-body">
-            @if (session('error'))
-                <div class="alert alert-danger">{{ session('error') }}</div>
+            @if (session('error') || $errors->has('ride_ids'))
+                <div class="alert alert-danger">{{ session('error') ?: $errors->first('ride_ids') }}</div>
             @endif
 
             @php
-                $vehicleSummary = $booking->rides
+                $checkedRideIds = old('ride_ids', $selectedRideIds);
+                $vehicleSummary = $payableRides
                     ->groupBy('vehicle_name')
                     ->map(
                         fn($rides, $vehicleName) => '<span class="summary-item" style="font-size: 15px; color:black">' .
@@ -59,7 +60,16 @@
                         data-ride-charge="{{ (float) $ride->charge }}">
                         <div
                             style="display:flex; justify-content:space-between; gap:12px; align-items:center; flex-wrap:wrap;">
-                            <div class="assign-name">{{ $ride->vehicle_name }}</div>
+                            @if ($payableRides->count() > 1)
+                                <label class="assign-name" style="display:flex; align-items:center; gap:8px;">
+                                    <input type="checkbox" class="form-check-input m-0" name="ride_ids[]"
+                                        value="{{ $ride->id }}" @checked(in_array($ride->id, $checkedRideIds))>
+                                    {{ $ride->vehicle_name }}
+                                </label>
+                            @else
+                                <input type="hidden" name="ride_ids[]" value="{{ $ride->id }}">
+                                <div class="assign-name">{{ $ride->vehicle_name }}</div>
+                            @endif
                             <div class="assign-name" style="font-weight: normal">
                                 {{ $ride->ride_number ?: 'No Number' }}</div>
                         </div>
@@ -119,7 +129,7 @@
                             <select class="form-select" name="blacklist_reason" id="blacklistreasonReasonSelect">
                                 <option value="">Blacklist Reason</option>
                                 @foreach ($blacklistReasons as $b_reason)
-                                    <option value="{{ $b_reason->id }}" @selected(old('blacklist_reason') == $b_reason->id)>
+                                    <option value="{{ $b_reason->id }}" @selected(old('blacklist_reason', $booking->blacklist_reason) == $b_reason->id)>
                                         {{ $b_reason->reason }}</option>
                                 @endforeach
                             </select>
@@ -157,8 +167,37 @@
         const finalTotalText = document.getElementById('finalTotalText');
         const paymentForm = document.getElementById('paymentForm');
         const paymentButtons = paymentForm ? Array.from(paymentForm.querySelectorAll('button[name="payment_method"]')) : [];
-        const subtotal = Number({{ json_encode((float) $subtotal) }});
+        const rideCards = Array.from(document.querySelectorAll('.ride-payment-card'));
+        let subtotal = Number({{ json_encode((float) $subtotal) }});
         let explicitPaymentSubmit = false;
+
+        // Only the ticked vehicles are paid now, so only they count in the total and can get the discount.
+        function updateSelectedRides() {
+            subtotal = 0;
+
+            rideCards.forEach((card) => {
+                const checkbox = card.querySelector('input[type="checkbox"]');
+                const isSelected = !checkbox || checkbox.checked;
+                const option = discountRideSelect?.querySelector(`option[value="${card.dataset.rideId}"]`);
+
+                subtotal += isSelected ? Number(card.dataset.rideCharge || 0) : 0;
+
+                if (option) {
+                    option.disabled = !isSelected;
+
+                    if (!isSelected && option.selected) {
+                        discountRideSelect.value = '';
+                    }
+                }
+            });
+
+            const hasSelection = rideCards.some((card) => card.querySelector('input[type="checkbox"]')?.checked ?? true);
+            paymentButtons.forEach((button) => {
+                button.disabled = !hasSelection;
+            });
+
+            updatePaymentTotals();
+        }
 
         function updateDiscountInputState() {
             const hasRide = (discountRideSelect?.value || '').trim() !== '';
@@ -224,6 +263,9 @@
             }
         }
 
+        rideCards.forEach((card) => {
+            card.querySelector('input[type="checkbox"]')?.addEventListener('change', updateSelectedRides);
+        });
         discountRideSelect?.addEventListener('change', updatePaymentTotals);
         discountReasonSelect?.addEventListener('change', updatePaymentTotals);
         discountAmountInput?.addEventListener('input', updatePaymentTotals);
@@ -249,7 +291,7 @@
             }
         });
 
-        updatePaymentTotals();
+        updateSelectedRides();
     </script>
 </body>
 

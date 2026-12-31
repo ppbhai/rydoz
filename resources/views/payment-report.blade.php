@@ -112,27 +112,26 @@
                             </thead>
                             <tbody>
                                 @php $rowNumber = 1; @endphp
-                                @foreach ($payments as $payment)
-                                    @foreach ($payment->rides as $ride)
-                                        @php
-                                            $rideFinalAmount = (float) ($ride->final_charge ?: $ride->charge);
-                                        @endphp
-                                        <tr>
-                                            <td>{{ $rowNumber++ }}</td>
-                                            <td>{{ $payment->id }}</td>
-                                            <td>{{ $payment->branchRelation?->name ?: $payment->branch_name ?: $payment->branch ?: '-' }}</td>
-                                            <td>{{ $payment->name }}</td>
-                                            <td>{{ $payment->mobile }}</td>
-                                            <td>{{ $ride->vehicle_name ?: '-' }}</td>
-                                            <td>{{ $ride->ride_number ?: '-' }}</td>
-                                            <td>{{ number_format($ride->charge, 0) }}</td>
-                                            <td>{{ number_format($ride->discount_amount, 0) }}</td>
-                                            <td>{{ number_format($rideFinalAmount, 0) }}</td>
-                                            <td>{{ ucfirst($payment->payment_method ?: '-') }}</td>
-                                            <td>{{ $ride->discount_reason ?: ($payment->discount_reason ?: '-') }}</td>
-                                            <td>{{ $payment->paid_at?->format('d M Y h:i A') }}</td>
-                                        </tr>
-                                    @endforeach
+                                @foreach ($rides as $ride)
+                                    @php
+                                        $booking = $ride->booking;
+                                        $rideFinalAmount = (float) $ride->final_charge;
+                                    @endphp
+                                    <tr>
+                                        <td>{{ $rowNumber++ }}</td>
+                                        <td>{{ $booking->id }}</td>
+                                        <td>{{ $booking->branchRelation?->name ?: $booking->branch_name ?: $booking->branch ?: '-' }}</td>
+                                        <td>{{ $booking->name }}</td>
+                                        <td>{{ $booking->mobile }}</td>
+                                        <td>{{ $ride->vehicle_name ?: '-' }}</td>
+                                        <td>{{ $ride->ride_number ?: '-' }}</td>
+                                        <td>{{ number_format($ride->charge, 0) }}</td>
+                                        <td>{{ number_format($ride->discount_amount, 0) }}</td>
+                                        <td>{{ number_format($rideFinalAmount, 0) }}</td>
+                                        <td>{{ ucfirst($ride->payment_method ?: '-') }}</td>
+                                        <td>{{ $ride->discount_reason ?: ($booking->discount_reason ?: '-') }}</td>
+                                        <td>{{ $ride->paid_at->format('d M Y h:i A') }}</td>
+                                    </tr>
                                 @endforeach
                             </tbody>
                         </table>

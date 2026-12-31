@@ -109,6 +109,8 @@
                                         <div class="action-timer-row">
                                             @if ($ride->status === 'ongoing' && !$ride->needsCompletionBox())
                                                 <button class="btn btn-theme w-100" type="submit">Complete {{ $ride->vehicle_name }}</button>
+                                            @elseif ($ride->status === 'finished')
+                                                <a href="{{ route('payments.show', ['booking' => $booking, 'ride' => $ride->id]) }}" class="btn btn-theme w-100">Collect Payment</a>
                                             @endif
                                         </div>
                                     </form>

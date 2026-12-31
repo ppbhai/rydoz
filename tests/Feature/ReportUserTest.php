@@ -39,7 +39,7 @@ class ReportUserTest extends TestCase
                 'total_amount' => $amount, 'final_amount' => $amount, 'payment_method' => 'cash', 'paid_at' => now(),
             ]);
             $booking->save();
-            $booking->rides()->make()->forceFill(['booking_id' => $booking->id, 'vehicle_name' => 'Scooter', 'charge' => $amount])->save();
+            $booking->rides()->make()->forceFill(['booking_id' => $booking->id, 'vehicle_name' => 'Scooter', 'charge' => $amount, 'final_charge' => $amount, 'status' => 'completed', 'payment_method' => 'cash', 'paid_at' => now()])->save();
         }
     }
 
