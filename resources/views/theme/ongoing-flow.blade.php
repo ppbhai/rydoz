@@ -31,8 +31,12 @@
             <div class="stack-sm">
                 @forelse ($bookings as $booking)
                     @php
-                        $numberCompletionEnabled = $branch->vehicle_number_required || $branch->scanner_enabled;
-                        $completionBoxEnabled = $numberCompletionEnabled || $branch->iot_enabled;
+                        // One box for IoT vehicles and one for number-only vehicles; the rest get a plain button.
+                        $completionBoxes = $booking->rides
+                            ->where('status', 'ongoing')
+                            ->filter(fn ($ride) => $ride->needsCompletionBox())
+                            ->groupBy(fn ($ride) => $ride->usesIot() ? 'iot' : 'number');
+                        $hasMixedVehicles = $booking->rides->where('status', 'ongoing')->pluck('vehicle_name')->unique()->count() > 1;
                         $assignedAt = $booking->rides
                             ->where('status', 'ongoing')
                             ->pluck('start_time')
@@ -70,30 +74,6 @@
                         </button>
 
                         <div class="accordion-body">
-                            {{-- @if ($numberCompletionEnabled)
-                                <form method="POST" action="{{ route('ride.finish.number', $booking) }}" class="assign-row mb-2">
-                                    @csrf
-                                    <input type="hidden" name="return_search" value="{{ $search }}">
-                                    <input type="hidden" name="return_booking" value="{{ $booking->id }}">
-                                    <div class="assign-row-top">
-                                        <div class="assign-name">Vehicle ID</div>
-                                        <div class="scanner-field">
-                                            <input type="text" class="form-control assign-input ride-number-input"
-                                                id="complete-number-{{ $booking->id }}" name="ride_number"
-                                                placeholder="Enter Id Number" required>
-                                            @if ($branch->scanner_enabled)
-                                                <button type="button"
-                                                    class="btn btn-light-theme scanner-btn scan-trigger"
-                                                    data-target-input="complete-number-{{ $booking->id }}"
-                                                    aria-label="Scan barcode">
-                                                    <i class="fas fa-barcode"></i>
-                                                </button>
-                                            @endif
-                                        </div>
-                                        <button class="btn btn-theme" type="submit">Complete</button>
-                                    </div>
-                                </form>
-                            @endif --}}
                             <div class="compact-stack mb-2">
                                 @foreach ($booking->rides as $ride)
                                     @php
@@ -118,7 +98,7 @@
                                                     class="timer time-ontrack"
                                                     data-start="{{ $ride->start_time?->toIso8601String() }}"
                                                     data-booked-minutes="{{ $ride->vehicle_time }}"
-                                                    data-buffer-minutes="{{ $branch->buffer_time }}" style="font-weight:bold">
+                                                    data-buffer-minutes="{{ $ride->bufferMinutes() }}" style="font-weight:bold">
                                                     00:00:00
                                                 </span>
                                             @else
@@ -127,7 +107,7 @@
                                         </div>
 
                                         <div class="action-timer-row">
-                                            @if ($ride->status === 'ongoing' && !$completionBoxEnabled)
+                                            @if ($ride->status === 'ongoing' && !$ride->needsCompletionBox())
                                                 <button class="btn btn-theme w-100" type="submit">Complete {{ $ride->vehicle_name }}</button>
                                             @endif
                                         </div>
@@ -135,47 +115,51 @@
                                 @endforeach
                             </div>
 
-                                     @if ($completionBoxEnabled)
-                                <form method="POST" action="{{ route('ride.finish.number', $booking) }}" class="assign-row mb-2" @if ($branch->iot_enabled) data-iot-command="STOP" @endif>
+                            @foreach ($completionBoxes as $boxType => $boxRides)
+                                @php
+                                    $boxUsesIot = $boxType === 'iot';
+                                    $boxKey = $boxType . '-' . $booking->id;
+                                @endphp
+                                <form method="POST" action="{{ route('ride.finish.number', $booking) }}" class="assign-row mb-2" @if ($boxUsesIot) data-iot-command="STOP" @endif>
                                     @csrf
                                     <input type="hidden" name="return_search" value="{{ $search }}">
                                     <input type="hidden" name="return_booking" value="{{ $booking->id }}">
-                                    @if ($branch->iot_enabled)
+                                    @if ($boxUsesIot)
                                         <input type="hidden" name="iot_completion_expected" value="1">
                                         <input type="hidden" name="iot_distance_km" value="" data-iot-distance-input>
                                         <input type="hidden" name="iot_battery_percent" value="" data-iot-battery-input>
                                         <input type="hidden" name="actual_scooter_on_seconds" value="" data-iot-actual-seconds-input>
                                     @endif
                                     <div class="assign-row-top">
-                                        <div class="assign-name">Vehicle ID</div>
-                                        @if ($numberCompletionEnabled)
+                                        <div class="assign-name">Vehicle ID{{ $hasMixedVehicles ? ' (' . $boxRides->pluck('vehicle_name')->unique()->implode(', ') . ')' : '' }}</div>
+                                        @if ($boxRides->contains(fn ($ride) => $ride->needsRideNumber()))
                                             <div class="scanner-field">
                                                 <input type="text" class="form-control assign-input ride-number-input"
-                                                    id="complete-number-{{ $booking->id }}" name="ride_number"
+                                                    id="complete-number-{{ $boxKey }}" name="ride_number"
                                                     placeholder="Enter Id Number"
                                                     data-ride-number-input>
-                                                @if ($branch->scanner_enabled)
+                                                @if ($boxRides->contains(fn ($ride) => $ride->usesScanner()))
                                                     <button type="button"
                                                         class="btn btn-light-theme scanner-btn scan-trigger"
-                                                        data-target-input="complete-number-{{ $booking->id }}"
+                                                        data-target-input="complete-number-{{ $boxKey }}"
                                                         aria-label="Scan barcode">
                                                         <i class="fas fa-barcode"></i>
                                                     </button>
                                                 @endif
                                             </div>
                                         @endif
-                                        @if ($branch->iot_enabled)
+                                        @if ($boxUsesIot)
                                             <div class="scanner-field">
                                                 <input type="text" class="form-control assign-input ride-number-input"
-                                                    id="complete-iot-device-{{ $booking->id }}"
+                                                    id="complete-iot-device-{{ $boxKey }}"
                                                     name="iot_device_id"
                                                     placeholder="IoT Device ID"
                                                     data-iot-device-input>
                                                 <button type="button"
                                                     class="btn btn-light-theme scanner-btn scan-trigger"
-                                                    data-target-input="complete-iot-device-{{ $booking->id }}"
+                                                    data-target-input="complete-iot-device-{{ $boxKey }}"
                                                     data-iot-scan
-                                                    data-iot-target="complete-iot-device-{{ $booking->id }}"
+                                                    data-iot-target="complete-iot-device-{{ $boxKey }}"
                                                     aria-label="Scan IoT QR">
                                                     <i class="fab fa-bluetooth-b"></i>
                                                 </button>
@@ -185,7 +169,7 @@
                                         <button class="btn btn-theme" type="submit">Complete</button>
                                     </div>
                                 </form>
-                            @endif
+                            @endforeach
                         </div>
                     </div>
                 @empty

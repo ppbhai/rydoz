@@ -40,6 +40,12 @@
                     </button>
                 </div>
 
+                <div class="nearby-scooter-row" data-battery-monitor-row hidden>
+                    <strong>Background Monitoring</strong>
+                    <button type="button" class="btn btn-light-theme" data-battery-monitor-toggle
+                        aria-pressed="false">Off</button>
+                </div>
+
                 <div class="nearby-scooter-empty" data-nearby-scooter-empty>
                     Searching for powered scooters...
                 </div>
@@ -57,8 +63,10 @@
             const message = document.querySelector('[data-nearby-scooter-empty]');
             const nearbySearch = document.querySelector('[data-nearby-scooter-search]');
             const sortToggle = document.querySelector('[data-nearby-sort-toggle]');
+            const monitorRow = document.querySelector('[data-battery-monitor-row]');
+            const monitorToggle = document.querySelector('[data-battery-monitor-toggle]');
 
-            function refreshNearbyScooters() {
+            function refreshNearbyScooters(userTapped = false) {
                 if (!message) {
                     return;
                 }
@@ -78,7 +86,11 @@
                 try {
                     message.hidden = false;
                     message.textContent = 'Refreshing nearby scooters...';
-                    window.ScooterIot.startNearbyScan();
+                    if (userTapped) {
+                        window.ScooterIot.refreshNearbyScan();
+                    } else {
+                        window.ScooterIot.startNearbyScan();
+                    }
                     window.setTimeout(() => {
                         if (message.textContent.trim() === 'Refreshing nearby scooters...') {
                             message.textContent = 'Scanning for powered scooters...';
@@ -88,6 +100,34 @@
                     message.textContent = `Could not start scan: ${error.message || error}`;
                 }
             }
+
+            // Shown only when the installed app supports background monitoring.
+            function showMonitorState() {
+                const monitoring = window.ScooterIot?.isBatteryMonitorOn?.() ?? null;
+
+                monitorRow.hidden = monitoring === null;
+                monitorToggle.textContent = monitoring ? 'On' : 'Off';
+                monitorToggle.setAttribute('aria-pressed', monitoring ? 'true' : 'false');
+                monitorToggle.classList.toggle('btn-primary', monitoring === true);
+                monitorToggle.classList.toggle('btn-light-theme', monitoring !== true);
+            }
+
+            monitorToggle?.addEventListener('click', async () => {
+                monitorToggle.disabled = true;
+
+                try {
+                    await window.ScooterIot.setBatteryMonitor(!window.ScooterIot.isBatteryMonitorOn());
+                } finally {
+                    monitorToggle.disabled = false;
+                    showMonitorState();
+                }
+            });
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden) {
+                    showMonitorState();
+                }
+            });
+            showMonitorState();
 
             nearbySearch?.addEventListener('input', () => {
                 window.ScooterIot?.renderNearbyScooters?.();
@@ -111,7 +151,7 @@
                 window.ScooterIot?.renderNearbyScooters?.();
             });
 
-            retryButton?.addEventListener('click', refreshNearbyScooters);
+            retryButton?.addEventListener('click', () => refreshNearbyScooters(true));
             window.setTimeout(refreshNearbyScooters, 500);
         });
     </script>

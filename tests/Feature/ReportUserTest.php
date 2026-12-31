@@ -120,7 +120,7 @@ class ReportUserTest extends TestCase
 
         $this->get('/payment-report')->assertOk()->assertSee('Own Customer')->assertSee('Other Customer')->assertSee('name="branch_id"', false);
         $this->get('/dashboard')->assertOk()->assertSee('Report Users');
-        $this->get('/vehicleshow')->assertOk()->assertSee('Get Data');
+        $this->get('/vehicleshow')->assertOk()->assertSee('Every Price');
         $this->get('/branchshow')->assertOk();
         $this->get('/logout')->assertRedirect('/login');
         $this->get('/dashboard')->assertRedirect('/login');

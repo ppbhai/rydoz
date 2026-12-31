@@ -55,4 +55,10 @@ class Branch extends Model
     {
         return $this->hasMany(FreeTrial::class);
     }
+
+    /** Free trials run over IoT, so at least one vehicle must have it on. */
+    public function offersFreeTrial(): bool
+    {
+        return $this->free_trial_enabled && $this->vehicles()->where('iot_enabled', true)->exists();
+    }
 }

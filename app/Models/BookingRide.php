@@ -14,6 +14,8 @@ class BookingRide extends Model
         'vehicle_name',
         'vehicle_price',
         'vehicle_time',
+        'vehicle_every_minutes',
+        'vehicle_every_price',
         'qty',
         'requested_minutes',
         'ride_number',
@@ -38,6 +40,8 @@ class BookingRide extends Model
             'start_time' => 'datetime',
             'end_time' => 'datetime',
             'charge' => 'decimal:2',
+            'vehicle_every_minutes' => 'integer',
+            'vehicle_every_price' => 'decimal:2',
             'trip_distance_km' => 'decimal:3',
             'average_speed_kph' => 'decimal:2',
             'assign_battery_percent' => 'integer',
@@ -61,5 +65,34 @@ class BookingRide extends Model
     public function branchVehicle(): BelongsTo
     {
         return $this->belongsTo(BranchVehicle::class, 'branch_vehicle_id');
+    }
+
+    // Scanner, id number, IoT and buffer time are set per vehicle. A ride whose
+    // vehicle was deleted counts as all Off, so staff can still complete it.
+
+    public function usesIot(): bool
+    {
+        return (bool) $this->branchVehicle?->iot_enabled;
+    }
+
+    public function usesScanner(): bool
+    {
+        return (bool) $this->branchVehicle?->scanner_enabled;
+    }
+
+    public function needsRideNumber(): bool
+    {
+        return $this->usesScanner() || (bool) $this->branchVehicle?->vehicle_number_required;
+    }
+
+    /** Completed by entering/scanning its id or over IoT, not with the plain button. */
+    public function needsCompletionBox(): bool
+    {
+        return $this->needsRideNumber() || $this->usesIot();
+    }
+
+    public function bufferMinutes(): int
+    {
+        return (int) $this->branchVehicle?->buffer_time;
     }
 }

@@ -14,6 +14,12 @@ class BranchVehicle extends Model
         'quantity',
         'price',
         'time',
+        'every_minutes',
+        'every_price',
+        'buffer_time',
+        'scanner_enabled',
+        'vehicle_number_required',
+        'iot_enabled',
     ];
 
     protected function casts(): array
@@ -21,6 +27,12 @@ class BranchVehicle extends Model
         return [
             'quantity' => 'integer',
             'price' => 'decimal:2',
+            'every_minutes' => 'integer',
+            'every_price' => 'decimal:2',
+            'buffer_time' => 'integer',
+            'scanner_enabled' => 'boolean',
+            'vehicle_number_required' => 'boolean',
+            'iot_enabled' => 'boolean',
         ];
     }
 

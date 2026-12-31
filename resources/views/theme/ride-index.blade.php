@@ -24,31 +24,123 @@
                 <div class="alert alert-danger">{{ session('error') }}</div>
             @endif
 
-            <div class="metric-grid">
-                <a href="{{ route('book') }}" class="metric-card"
-                    style="min-height:48px; padding:12px 16px; align-items:center; justify-content:center; background:var(--brand); color:#fff; border-radius:999px;">
-                    <div class="metric-value" style="color:#fff; font-size:1.5rem;">Book Ride</div>
+            <style>
+                .dash-row {
+                    display: grid;
+                    grid-auto-flow: column;
+                    grid-auto-columns: minmax(0, 1fr);
+                    gap: 12px;
+                    margin-bottom: 14px;
+                }
+
+                .dash-tile {
+                    aspect-ratio: 1 / 1;
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 7px;
+                    padding: 6px 2px;
+                    text-align: center;
+                    text-decoration: none;
+                    border-radius: 18px;
+                    background: #fff;
+                    border: 1px solid rgba(219, 227, 236, 0.9);
+                    box-shadow: var(--shadow);
+                    transition: transform 0.12s ease;
+                }
+
+                .dash-tile:active {
+                    transform: scale(0.96);
+                }
+
+                .dash-tile-icon {
+                    width: 40px;
+                    height: 40px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    border-radius: 12px;
+                    background: rgba(255, 128, 0, 0.12);
+                    color: var(--brand);
+                    font-size: 1.15rem;
+                }
+
+                .dash-tile-label {
+                    color: var(--text);
+                    font-size: 0.6rem;
+                    font-weight: 700;
+                    line-height: 1.2;
+                }
+
+                .dash-row-main .dash-tile {
+                    aspect-ratio: 5 / 3;
+                    gap: 6px;
+                    padding: 4px 6px;
+                    border-color: var(--brand);
+                    background: var(--brand);
+                }
+
+                .dash-row-main .dash-tile-icon {
+                    width: 42px;
+                    height: 42px;
+                    border-radius: 13px;
+                    background: rgba(255, 255, 255, 0.22);
+                    color: #fff;
+                    font-size: 1.3rem;
+                }
+
+                .dash-row-main .dash-tile-label {
+                    color: #fff;
+                    font-size: 0.8rem;
+                }
+
+                .dash-ongoing {
+                    margin-bottom: 14px;
+                }
+
+                @media (min-width: 576px) {
+                    .dash-tile {
+                        aspect-ratio: auto;
+                        min-height: 150px;
+                    }
+
+                    .dash-row-main .dash-tile {
+                        aspect-ratio: auto;
+                        min-height: 108px;
+                    }
+                }
+            </style>
+
+            <div class="dash-row dash-row-main">
+                <a href="{{ route('book') }}" class="dash-tile">
+                    <span class="dash-tile-icon"><i class="fa-solid fa-motorcycle"></i></span>
+                    <span class="dash-tile-label">Book Ride</span>
                 </a>
-                <a href="{{ route('ongoing') }}" class="metric-card"
-                    style="min-height:48px; padding:12px 16px; align-items:center; justify-content:center; background:var(--brand); color:#fff; border-radius:999px;">
-                    <div class="metric-value" style="color:#fff; font-size:1.5rem;">On Going Ride</div>
+                <a href="{{ route('payments.collect') }}" class="dash-tile">
+                    <span class="dash-tile-icon"><i class="fa-solid fa-wallet"></i></span>
+                    <span class="dash-tile-label">Collect Payment</span>
                 </a>
-                <a href="{{ route('payments.collect') }}" class="metric-card"
-                    style="min-height:48px; padding:12px 16px; align-items:center; justify-content:center; background:var(--brand); color:#fff; border-radius:999px;">
-                    <div class="metric-value" style="color:#fff; font-size:1.5rem;">Collect Payment</div>
+            </div>
+
+            <a href="{{ route('ongoing') }}" class="metric-card dash-ongoing"
+                style="min-height:34px; padding:8px 16px; align-items:center; justify-content:center; background:var(--brand); color:#fff; border-radius:999px;">
+                <div class="metric-value" style="color:#fff; font-size:1.05rem;">On Going Ride</div>
+            </a>
+
+            <div class="dash-row">
+                <a href="{{ route('payments.today') }}" class="dash-tile">
+                    <span class="dash-tile-icon"><i class="fa-solid fa-indian-rupee-sign"></i></span>
+                    <span class="dash-tile-label">Today's Payment</span>
                 </a>
-                <a href="{{ route('payments.today') }}" class="metric-card"
-                    style="min-height:40px; padding:10px 16px; align-items:center; justify-content:center; background:var(--brand); color:#fff; border-radius:999px;">
-                    <div class="metric-value" style="color:#fff; font-size:1.2rem;">Today's Payment</div>
+                <a href="{{ route('bookings.completed') }}" class="dash-tile">
+                    <span class="dash-tile-icon"><i class="fa-solid fa-circle-check"></i></span>
+                    <span class="dash-tile-label">Completed Rides</span>
                 </a>
-                <a href="{{ route('bookings.completed') }}" class="metric-card"
-                    style="min-height:40px; padding:10px 16px; align-items:center; justify-content:center; background:var(--brand); color:#fff; border-radius:999px;">
-                    <div class="metric-value" style="color:#fff; font-size:1.2rem;">Completed Rides</div>
-                </a>
-                @if ($branch->free_trial_enabled && $branch->iot_enabled)
-                    <a href="{{ route('free-trial') }}" class="metric-card"
-                        style="min-height:40px; padding:10px 16px; align-items:center; justify-content:center; background:var(--brand); color:#fff; border-radius:999px;">
-                        <div class="metric-value" style="color:#fff; font-size:1.2rem;">Free Trial</div>
+                @if ($branch->offersFreeTrial())
+                    <a href="{{ route('free-trial') }}" class="dash-tile">
+                        <span class="dash-tile-icon"><i class="fa-solid fa-gift"></i></span>
+                        <span class="dash-tile-label">Free Trial</span>
                     </a>
                 @endif
             </div>
@@ -98,18 +190,18 @@
                                 <div class="compact-stack">
                                     @foreach ($booking->rides as $ride)
                                         <form method="POST" action="{{ route('ride.assign.single', $ride) }}"
-                                            class="assign-row" @if ($branch->iot_enabled) data-iot-command="START" @endif>
+                                            class="assign-row" @if ($ride->usesIot()) data-iot-command="START" @endif>
                                             @csrf
                                             <input type="hidden" name="return_search" value="{{ $search }}">
                                             <input type="hidden" name="return_booking" value="{{ $booking->id }}">
-                                            @if ($branch->iot_enabled)
+                                            @if ($ride->usesIot())
                                                 <input type="hidden" name="iot_assign_expected" value="1">
                                                 <input type="hidden" name="iot_battery_percent" value="" data-iot-battery-input>
                                             @endif
                                             <div class="assign-row-top">
                                                 <div class="assign-name">{{ $ride->vehicle_name }}</div>
                                                 <div style="display: flex; gap: 8px;">
-                                                    @if ($branch->vehicle_number_required || $branch->scanner_enabled)
+                                                    @if ($ride->needsRideNumber())
                                                         <input type="text"
                                                             class="form-control assign-input ride-number-input"
                                                             id="ride-number-{{ $ride->id }}" name="ride_number"
@@ -118,7 +210,7 @@
                                                             placeholder="Enter Id Number"
                                                             data-ride-number-input>
                                                     @endif
-                                                    @if ($branch->scanner_enabled && $ride->status === 'pending')
+                                                    @if ($ride->usesScanner() && $ride->status === 'pending')
                                                         <button type="button"
                                                             class="btn btn-light-theme scanner-btn scan-trigger"
                                                             data-target-input="ride-number-{{ $ride->id }}"
@@ -134,7 +226,7 @@
                                                     <span><strong class="live-end-time"
                                                             data-duration-minutes="{{ $ride->vehicle_time }}"></strong></span>
                                                 </div>
-                                                @if ($branch->iot_enabled)
+                                                @if ($ride->usesIot())
                                                     <div class="scanner-field mt-2">
                                                         <input type="text"
                                                             class="form-control assign-input ride-number-input"

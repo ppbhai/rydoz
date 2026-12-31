@@ -23,6 +23,20 @@
     const BLUETOOTH_GATE_DISMISSED_KEY = 'rydozBluetoothGateDismissed';
     let bluetoothGateDismissed = window.localStorage?.getItem(BLUETOOTH_GATE_DISMISSED_KEY) === '1';
 
+    // Error codes returned by the Android app's Bluetooth bridge.
+    const NATIVE_BLE_ERRORS = {
+        bluetooth_off: 'Turn on Bluetooth to continue.',
+        nearby_permission: 'Allow Nearby devices permission in phone settings, then try again.',
+        scan_permission: 'Allow Bluetooth permission in phone settings, then try again.',
+        permission_denied: 'Allow Nearby devices permission in phone settings, then try again.',
+        location_permission: 'Allow Location permission in phone settings, then try again.',
+        background_location: 'Set Location permission to "Allow all the time" in phone settings, then try again.',
+        scan_cooldown: 'Please wait 30 seconds, then try again.',
+        service_start_failed: 'Could not start Bluetooth. Close the app, open it again and retry.',
+        invalid_mac: 'Could not connect to this scooter.',
+        not_visible: 'Open the app and try again.',
+    };
+
     function setStatus(form, message, state) {
         const status = form?.querySelector('[data-iot-status]');
 
@@ -193,7 +207,11 @@
             return;
         }
 
-        await nativeCall('requestBluetoothEnable');
+        const result = safeJson(await nativeCall('requestBluetoothEnable'));
+
+        if (result.error === 'nearby_permission') {
+            window.showAppToast?.(NATIVE_BLE_ERRORS.nearby_permission, 'error');
+        }
     }
 
     function removeBluetoothGate() {
@@ -313,7 +331,13 @@
             (event) => (event.detail?.scooterId || scooterId) === scooterId,
             15000
         );
-        await nativeCall('connect', { scooterId, mac, serviceUuid: SERVICE_UUID });
+        const result = safeJson(await nativeCall('connect', { scooterId, mac, serviceUuid: SERVICE_UUID }));
+
+        if (result.ok === false && NATIVE_BLE_ERRORS[result.error]) {
+            connected.catch(() => {});
+            throw new Error(NATIVE_BLE_ERRORS[result.error]);
+        }
+
         await connected;
         activeScooterId = scooterId;
         return true;
@@ -499,11 +523,23 @@
             return 'Connecting...';
         }
 
+        if (/no ble packets|no compatible rydoz/i.test(text)) {
+            return 'No scooter found nearby. Make sure it is powered on and nearby.';
+        }
+
+        if (/scan limited/i.test(text)) {
+            return NATIVE_BLE_ERRORS.scan_cooldown;
+        }
+
+        if (/monitoring stopped/i.test(text)) {
+            return 'Background monitoring stopped.';
+        }
+
         if (/scan(ning)? failed/i.test(text)) {
             return 'Bluetooth scan failed. Please try again.';
         }
 
-        if (/service (discovery failed|not found)/i.test(text)) {
+        if (/service (discovery failed|not found|unavailable)|scooter services|characteristic unavailable/i.test(text)) {
             return 'Could not connect to this scooter. Make sure it is powered nearby and try again.';
         }
 
@@ -751,6 +787,77 @@
         await nativeCall('startNearbyScan');
     }
 
+    // Refresh button only: asks the app for a fresh, fast scan. Android limits
+    // how often a scan may start, so never call this from a timer - the page
+    // load and keep-alive use startNearbyScan().
+    async function refreshNearbyScan() {
+        if (!hasNativeBridge() || typeof window.ScooterBle.refreshNearbyScan !== 'function') {
+            return startNearbyScan();
+        }
+
+        if (!await enforceNativeBluetoothEnabled(true)) {
+            const empty = document.querySelector('[data-nearby-scooter-empty]');
+
+            if (empty) {
+                empty.textContent = 'Turn on Bluetooth to scan nearby scooters.';
+            }
+            return;
+        }
+
+        const result = safeJson(await nativeCall('refreshNearbyScan', { systemDiscovery: true }));
+
+        if (result.ok === false) {
+            showNativeBleError(result);
+            renderNearbyScooters();
+        }
+    }
+
+    function showNativeBleError(result) {
+        const seconds = Math.ceil(Number(result.retryAfterMs) / 1000);
+        const message = result.error === 'scan_cooldown' && seconds > 0
+            ? `Please wait ${seconds} seconds, then try again.`
+            : NATIVE_BLE_ERRORS[result.error] || 'Bluetooth is not ready. Please try again.';
+
+        window.showAppToast?.(message, 'error');
+    }
+
+    // null = this app version has no background monitoring.
+    function isBatteryMonitorOn() {
+        if (!hasNativeBridge()
+            || typeof window.ScooterBle.startBatteryMonitor !== 'function'
+            || typeof window.ScooterBle.getNearbyScanInfo !== 'function') {
+            return null;
+        }
+
+        return safeJson(window.ScooterBle.getNearbyScanInfo()).monitoring === true;
+    }
+
+    async function setBatteryMonitor(on) {
+        const result = safeJson(await nativeCall(on ? 'startBatteryMonitor' : 'stopBatteryMonitor'));
+
+        if (result.ok === false) {
+            showNativeBleError(result);
+        }
+
+        return isBatteryMonitorOn();
+    }
+
+    // The app keeps a scooter connected while this page is closed or hidden, and
+    // the connection can also end in that time without this page being told. Ask
+    // the app for the real state, so connect() does not trust an old connection.
+    // This only reads: it never connects or sends a scooter command.
+    function restoreNativeSession() {
+        if (!hasNativeBridge() || typeof window.ScooterBle.restoreSession !== 'function') {
+            return;
+        }
+
+        const session = safeJson(window.ScooterBle.restoreSession('{}'));
+
+        if (activeScooterId && !(session.connected === true && session.scooterId === activeScooterId)) {
+            activeScooterId = '';
+        }
+    }
+
     // Android's BLE scanner can silently stop delivering results after the
     // app has been open a while (background throttling, OEM battery savers,
     // internal scan-session limits), which made batteries appear to vanish
@@ -771,6 +878,7 @@
 
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden) {
+                restoreNativeSession();
                 startNearbyScan().catch(() => {});
             }
         });
@@ -1131,6 +1239,10 @@
         });
 
         window.addEventListener('scooter:ble-status', (event) => {
+            if (/^bluetooth (disconnected|unavailable)/i.test(event.detail?.message || '')) {
+                activeScooterId = '';
+            }
+
             const message = friendlyBleStatus(event.detail?.message || 'Bluetooth status updated.');
             const state = /failed|not|unavailable|error|disconnect/i.test(message) ? 'error' : 'pending';
             setGlobalStatus(message, state);
@@ -1140,6 +1252,16 @@
             const scooterId = event.detail?.scooterId || activeScooterId || '';
             const telemetry = latestTelemetryByScooter.get(scooterId) || latestTelemetry;
             setGlobalStatus(formatConnectedMessage(scooterId, telemetry), 'connected');
+        });
+
+        window.addEventListener('scooter:ble-restored', (event) => {
+            const scooterId = event.detail?.scooterId || '';
+
+            document.querySelectorAll('form[data-iot-command]').forEach((form) => {
+                if (formMatchesScooter(form, scooterId)) {
+                    setStatus(form, formatConnectedMessage(scooterId, latestTelemetryByScooter.get(scooterId)), 'connected');
+                }
+            });
         });
 
         window.addEventListener('scooter:telemetry', (event) => {
@@ -1173,13 +1295,23 @@
                 return;
             }
 
+            // A cached reading is replayed by the app after it comes back to the
+            // front. Keep its real time, and never let it replace a newer one.
+            const seenAt = data.cached === true && Number(data.receivedAt) > 0
+                ? Number(data.receivedAt)
+                : Date.now();
+
+            if (data.cached === true && nearbyScooters.get(data.scooterId)?.seenAt >= seenAt) {
+                return;
+            }
+
             nearbyScooters.set(data.scooterId, {
                 scooterId: data.scooterId,
                 battery: Number(data.battery),
                 charging: data.charging === true || data.charging === 1 || data.charging === '1' || data.charging === 'true',
                 rssi: Number(data.rssi),
                 mac: data.mac || '',
-                seenAt: Date.now(),
+                seenAt,
             });
             renderNearbyScooters();
             scheduleLiveStatsReport();
@@ -1208,6 +1340,7 @@
             });
         });
 
+        restoreNativeSession();
         startNearbyScan().catch((error) => {
             console.warn('Nearby scooter scan could not start.', error);
         });
@@ -1237,6 +1370,9 @@
         disconnect: disconnectBluetooth,
         normalizeScooterId,
         startNearbyScan,
+        refreshNearbyScan,
+        isBatteryMonitorOn,
+        setBatteryMonitor,
         renderNearbyScooters,
         serviceUuid: SERVICE_UUID,
         commandUuid: COMMAND_UUID,

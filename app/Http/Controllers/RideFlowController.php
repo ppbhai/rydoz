@@ -47,7 +47,7 @@ class RideFlowController extends Controller
         $openBookingId = (int) request('booking', 0);
 
         $pendingAssignments = $this->branchBookings()
-            ->with(['rides' => fn ($query) => $query->whereIn('status', ['pending', 'ongoing'])->orderBy('id')])
+            ->with(['rides' => fn ($query) => $query->with('branchVehicle')->whereIn('status', ['pending', 'ongoing'])->orderBy('id')])
             ->whereHas('rides', fn ($query) => $query->where('status', 'pending'))
             ->whereIn('status', ['pending', 'ongoing'])
             ->orderByDesc('paid_at')
@@ -171,7 +171,7 @@ class RideFlowController extends Controller
         $this->ensureUserLoggedIn();
         $branch = $this->currentBranch();
 
-        abort_unless($branch && $branch->free_trial_enabled && $branch->iot_enabled, 403);
+        abort_unless($branch && $branch->offersFreeTrial(), 403);
 
         return view('theme.free-trial');
     }
@@ -181,7 +181,7 @@ class RideFlowController extends Controller
         $this->ensureUserLoggedIn();
 
         $branch = $this->currentBranch();
-        abort_unless($branch && $branch->free_trial_enabled && $branch->iot_enabled, 403);
+        abort_unless($branch && $branch->offersFreeTrial(), 403);
 
         $validated = $request->validate([
             'scooter_id' => ['required', 'string', 'max:100'],
@@ -482,6 +482,8 @@ class RideFlowController extends Controller
                     'vehicle_name' => $branchVehicle->name,
                     'vehicle_price' => $branchVehicle->price,
                     'vehicle_time' => $branchVehicle->time,
+                    'vehicle_every_minutes' => $branchVehicle->every_minutes,
+                    'vehicle_every_price' => $branchVehicle->every_price,
                     'requested_minutes' => $branchVehicle->time,
                     'qty' => 1,
                     'status' => 'pending',
@@ -531,7 +533,7 @@ class RideFlowController extends Controller
         $branch = $this->currentBranch();
         abort_unless($branch, 403);
 
-        $pendingRides = $booking->rides()->where('status', 'pending')->orderBy('id')->get();
+        $pendingRides = $booking->rides()->with('branchVehicle')->where('status', 'pending')->orderBy('id')->get();
 
         if ($pendingRides->isEmpty()) {
             return redirect()->route('index')->with('error', 'This booking is already assigned.');
@@ -542,13 +544,11 @@ class RideFlowController extends Controller
             'ride_numbers.*' => ['nullable', 'string', 'max:50'],
         ]);
 
-        if ($branch->vehicle_number_required || $branch->scanner_enabled) {
-            foreach ($pendingRides as $ride) {
-                $rideNumber = trim((string) ($validated['ride_numbers'][$ride->id] ?? ''));
+        foreach ($pendingRides as $ride) {
+            $rideNumber = trim((string) ($validated['ride_numbers'][$ride->id] ?? ''));
 
-                if ($rideNumber === '') {
-                    return back()->with('error', 'Vehicle number is required for all selected rides.');
-                }
+            if ($ride->needsRideNumber() && $rideNumber === '') {
+                return back()->with('error', 'Vehicle number is required for ' . $ride->vehicle_name . '.');
             }
         }
 
@@ -617,7 +617,7 @@ class RideFlowController extends Controller
             $rideNumber = $iotDeviceId;
         }
 
-        if (($branch->vehicle_number_required || $branch->scanner_enabled) && $rideNumber === '') {
+        if ($ride->needsRideNumber() && $rideNumber === '') {
             return back()->with('error', 'Vehicle number is required for this ride.');
         }
 
@@ -683,7 +683,7 @@ class RideFlowController extends Controller
         abort_unless($branch, 403);
 
         $bookings = $this->branchBookings()
-            ->with(['rides' => fn ($query) => $query->whereIn('status', ['ongoing', 'finished'])->orderBy('id')])
+            ->with(['rides' => fn ($query) => $query->with('branchVehicle')->whereIn('status', ['ongoing', 'finished'])->orderBy('id')])
             ->whereHas('rides', fn ($query) => $query->where('status', 'ongoing'))
             ->when($search !== '', function ($query) use ($search) {
                 $query->where(function ($innerQuery) use ($search) {
@@ -723,7 +723,7 @@ class RideFlowController extends Controller
             'actual_scooter_on_seconds' => ['nullable', 'integer', 'min:0', 'max:4294967295'],
         ]);
 
-        $booking = $this->finishRideAndRefreshBooking($ride, $branch, $validated);
+        $booking = $this->finishRideAndRefreshBooking($ride, $validated);
 
         $redirectParams = [];
         $returnSearch = trim((string) ($validated['return_search'] ?? ''));
@@ -747,11 +747,6 @@ class RideFlowController extends Controller
 
         $branch = $this->currentBranch();
         abort_unless($branch, 403);
-
-        if (!$branch->vehicle_number_required && !$branch->scanner_enabled && !$branch->iot_enabled) {
-            return redirect()->route('ongoing', ['booking' => $booking->id])
-                ->with('error', 'Vehicle number or IoT completion is not enabled for this branch.');
-        }
 
         $validated = $request->validate([
             'ride_number' => ['nullable', 'string', 'max:50'],
@@ -784,17 +779,27 @@ class RideFlowController extends Controller
             return back()->with('error', 'IoT final telemetry was not received. Please scan/connect IoT and complete again.');
         }
 
-        $ride = $booking->rides()
+        $matchingRides = $booking->rides()
+            ->with('branchVehicle')
             ->where('status', 'ongoing')
             ->where('ride_number', $rideNumber)
             ->orderBy('id')
-            ->first();
+            ->get();
 
-        if (!$ride) {
+        if ($matchingRides->isEmpty()) {
             return back()->with('error', 'Entered vehicle number does not match any ongoing ride in this booking.');
         }
 
-        $booking = $this->finishRideAndRefreshBooking($ride, $branch, $validated);
+        // Each vehicle is completed its own way. Taking an IoT scooter here
+        // without IoT would end the ride but leave the scooter powered on.
+        $ride = $matchingRides->first(fn (BookingRide $item) => $item->needsCompletionBox()
+            && $item->usesIot() === $request->boolean('iot_completion_expected'));
+
+        if (!$ride) {
+            return back()->with('error', $matchingRides->first()->vehicle_name . ' cannot be completed from this box. Use its own Complete option.');
+        }
+
+        $booking = $this->finishRideAndRefreshBooking($ride, $validated);
 
         $redirectParams = [];
         $returnSearch = trim((string) ($validated['return_search'] ?? ''));
@@ -819,7 +824,7 @@ class RideFlowController extends Controller
         $branch = $this->currentBranch();
         abort_unless($branch, 403);
 
-        $ongoingRides = $booking->rides()->where('status', 'ongoing')->get();
+        $ongoingRides = $booking->rides()->with('branchVehicle')->where('status', 'ongoing')->get();
 
         if ($ongoingRides->isEmpty()) {
             return redirect()->route('ongoing')->with('error', 'There is no ongoing ride to finish.');
@@ -839,7 +844,7 @@ class RideFlowController extends Controller
 
         foreach ($ongoingRides as $ride) {
             $actualMinutes = $this->calculateActualRideMinutes($ride, $endTime);
-            $charge = $this->calculateRideCharge($ride, $actualMinutes, (int) $branch->buffer_time);
+            $charge = $this->calculateRideCharge($ride, $actualMinutes, $ride->bufferMinutes());
             $averageSpeedKph = $this->calculateAverageSpeedKph($tripDistanceKm, $actualMinutes, $actualScooterOnSeconds);
 
             Log::info('Ride IoT trip capture', [
@@ -1221,6 +1226,14 @@ class RideFlowController extends Controller
         $slotMinutes = max(1, (int) $ride->vehicle_time);
         $pricePerMinute = (float) $ride->vehicle_price / $slotMinutes;
         $extraMinutes = max(0, $actualMinutes - $slotMinutes - $bufferTime);
+
+        // Time after the first slot has its own rate when the vehicle defines one.
+        if ($ride->vehicle_every_minutes && $ride->vehicle_every_price !== null) {
+            $everySlots = (int) ceil($extraMinutes / $ride->vehicle_every_minutes);
+
+            return round((float) $ride->vehicle_price + $everySlots * (float) $ride->vehicle_every_price, 2);
+        }
+
         $chargeableMinutes = $slotMinutes + (int) ceil($extraMinutes / $slotMinutes) * $slotMinutes;
 
         return round($pricePerMinute * $chargeableMinutes, 2);
@@ -1237,11 +1250,11 @@ class RideFlowController extends Controller
         return max(1, (int) ceil($actualSeconds / 60));
     }
 
-    protected function finishRideAndRefreshBooking(BookingRide $ride, Branch $branch, array $input = []): Booking
+    protected function finishRideAndRefreshBooking(BookingRide $ride, array $input = []): Booking
     {
         $endTime = now();
         $actualMinutes = $this->calculateActualRideMinutes($ride, $endTime);
-        $charge = $this->calculateRideCharge($ride, $actualMinutes, (int) $branch->buffer_time);
+        $charge = $this->calculateRideCharge($ride, $actualMinutes, $ride->bufferMinutes());
         $tripDistanceKm = $this->validatedTripDistance($input['iot_distance_km'] ?? null);
         $actualScooterOnSeconds = $this->validatedActualScooterOnSeconds($input['actual_scooter_on_seconds'] ?? null);
         $averageSpeedKph = $this->calculateAverageSpeedKph($tripDistanceKm, $actualMinutes, $actualScooterOnSeconds);

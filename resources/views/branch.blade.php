@@ -58,13 +58,9 @@
                                 <tr>
                                     <th>#</th>
                                     <th>Name</th>
-                                    <th>Buffer</th>
                                     <th>Photo</th>
-                                    <th>Scanner</th>
-                                    <th>Vehicle No.</th>
                                     <th>Document Select</th>
                                     <th>Free Trial</th>
-                                    <th>IoT</th>
                                     <th>Action</th>
                                 </tr>
                             </thead>
@@ -73,13 +69,9 @@
                                     <tr>
                                         <td>{{ $index + 1 }}</td>
                                         <td>{{ $branch->name }}</td>
-                                        <td>{{ $branch->buffer_time }} min</td>
                                         <td>{{ $branch->photo_enabled ? 'On' : 'Off' }}</td>
-                                        <td>{{ $branch->scanner_enabled ? 'On' : 'Off' }}</td>
-                                        <td>{{ $branch->vehicle_number_required ? 'On' : 'Off' }}</td>
                                         <td>{{ $branch->document_select_enabled ? 'On' : 'Off' }}</td>
                                         <td>{{ $branch->free_trial_enabled ? 'On' : 'Off' }}</td>
-                                        <td>{{ $branch->iot_enabled ? 'On' : 'Off' }}</td>
                                         <td>
                                             <a href="{{ route('branchupdate', $branch) }}" class="btn btn-sm btn-primary">Edit</a>
                                             <form action="{{ route('branchdelete.bookings', $branch) }}" method="POST" class="d-inline" onsubmit="return confirm('Delete only booking data for this branch? Users, branch, and vehicle data will stay.');">
