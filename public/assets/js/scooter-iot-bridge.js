@@ -5,6 +5,9 @@
     const textDecoder = new TextDecoder();
     const MIN_ASSIGN_BATTERY_PERCENT = 10;
     const LIVE_STATS_INTERVAL_MS = 60000;
+    // In the background the app listens in short bursts about 5 seconds apart.
+    // Wait for one full round, so every scooter is in the report.
+    const HIDDEN_REPORT_DELAY_MS = 6000;
 
     let webDevice = null;
     let commandCharacteristic = null;
@@ -17,6 +20,7 @@
     const latestTelemetryByScooter = new Map();
     let liveStatsTimer = null;
     let liveStatsReportTimeout = null;
+    let lastLiveStatsReportAt = 0;
     let nearbyScanKeepAliveTimer = null;
     const NEARBY_SCAN_RESTART_MS = 25000;
     let bluetoothEnablePrompted = false;
@@ -756,10 +760,15 @@
         }
     }
 
+    function pageShowsNearbyScooters() {
+        return Boolean(document.querySelector('[data-nearby-scooter-list]')
+            || document.querySelector('form[data-iot-command]'));
+    }
+
     async function startNearbyScan() {
         const empty = document.querySelector('[data-nearby-scooter-empty]');
 
-        if (!document.querySelector('[data-nearby-scooter-list]') && !document.querySelector('form[data-iot-command]')) {
+        if (!pageShowsNearbyScooters()) {
             return;
         }
 
@@ -858,6 +867,17 @@
         }
     }
 
+    // Pages without a scooter list or IoT form (the home page, for example)
+    // still report the online count, so their scan must be restarted as well:
+    // the app ends each scan after 90 seconds.
+    function keepNearbyScanRunning() {
+        if (liveStatsTimer && !pageShowsNearbyScooters()) {
+            return nativeCall('startNearbyScan');
+        }
+
+        return startNearbyScan();
+    }
+
     // Android's BLE scanner can silently stop delivering results after the
     // app has been open a while (background throttling, OEM battery savers,
     // internal scan-session limits), which made batteries appear to vanish
@@ -873,13 +893,13 @@
                 return;
             }
 
-            startNearbyScan().catch(() => {});
+            keepNearbyScanRunning().catch(() => {});
         }, NEARBY_SCAN_RESTART_MS);
 
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden) {
                 restoreNativeSession();
-                startNearbyScan().catch(() => {});
+                keepNearbyScanRunning().catch(() => {});
             }
         });
     }
@@ -901,6 +921,15 @@
                 charging: scooter.charging === true,
             }));
 
+        // An empty list while the app is in the background means that nothing is
+        // scanning, not that the scooters are off. Do not overwrite the last
+        // count with 0: the server clears it after 2 minutes without a report.
+        if (document.hidden && scooters.length === 0) {
+            return;
+        }
+
+        lastLiveStatsReportAt = Date.now();
+
         await fetch(url, {
             method: 'POST',
             credentials: 'same-origin',
@@ -911,6 +940,9 @@
                 'X-CSRF-TOKEN': csrfToken,
             },
             body: JSON.stringify({ scooters }),
+        }).catch((error) => {
+            lastLiveStatsReportAt = 0; // Not delivered: the next reading may retry.
+            throw error;
         });
     }
 
@@ -925,6 +957,17 @@
                 console.warn('Live scooter stats could not be reported.', error);
             });
         }, delayMs);
+    }
+
+    // Background Monitoring keeps sending readings while staff use another app.
+    // Report from those readings, not from a page timer: Android can delay the
+    // timers of a hidden page, and one report a minute is enough.
+    function scheduleHiddenLiveStatsReport() {
+        if (liveStatsReportTimeout || Date.now() - lastLiveStatsReportAt < LIVE_STATS_INTERVAL_MS) {
+            return;
+        }
+
+        scheduleLiveStatsReport(HIDDEN_REPORT_DELAY_MS);
     }
 
     function startLiveStatsReporting() {
@@ -943,6 +986,10 @@
                 });
 
                 liveStatsTimer = window.setInterval(() => {
+                    if (document.hidden) {
+                        return;
+                    }
+
                     reportLiveStats().catch((error) => {
                         console.warn('Live scooter stats could not be reported.', error);
                     });
@@ -1314,7 +1361,12 @@
                 seenAt,
             });
             renderNearbyScooters();
-            scheduleLiveStatsReport();
+
+            if (document.hidden) {
+                scheduleHiddenLiveStatsReport();
+            } else {
+                scheduleLiveStatsReport();
+            }
         });
 
         window.addEventListener('scooter:nearby-scan-status', (event) => {

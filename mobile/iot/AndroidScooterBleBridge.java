@@ -68,6 +68,8 @@ public class AndroidScooterBleBridge {
     private static final long TAP_GUARD_MS = 1_500L;
     private static final long SCAN_WINDOW_MS = 30_000L;
     private static final int MAX_NEARBY_STARTS = 4;
+    private static final long AUTO_MONITOR_RETRY_MS = 60_000L;
+    private static final long HIDDEN_SAMPLE_MS = 5_000L;
 
     private final ArrayDeque<Long> scanStarts = new ArrayDeque<>();
     private BluetoothLeScanner nearbyScanner, targetScanner, monitorScanner;
@@ -84,6 +86,8 @@ public class AndroidScooterBleBridge {
     private long uiEpoch;
     private ScanCallback monitorCallback;
     private String monitorError = "";
+    private boolean monitorStoppedByUser;
+    private long nextAutoMonitorAt;
     private final LinkedHashMap<String, BatterySample> recent = new LinkedHashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
@@ -110,6 +114,8 @@ public class AndroidScooterBleBridge {
         activityRef = new WeakReference<>(owner);
         viewRef = new WeakReference<>(view);
         visible = shown;
+        monitorStoppedByUser = false;
+        nextAutoMonitorAt = 0L;
         uiEpoch++;
     }
 
@@ -130,6 +136,9 @@ public class AndroidScooterBleBridge {
     public synchronized void detachUi(WebView view) {
         if (viewRef.get() != view) return;
         setUiVisible(view, false);
+        // Only an open page can report the online count, so do not keep
+        // scanning after the app is closed. A connected scooter is not affected.
+        stopMonitor();
         viewRef.clear();
         activityRef.clear();
         uiEpoch++;
@@ -176,8 +185,14 @@ public class AndroidScooterBleBridge {
     synchronized void shutdown() {
         resumeOnShow = false;
         stopNearbyScan("{}");
-        stopBatteryMonitor("{}");
+        stopMonitor();
         disconnect("{}");
+    }
+
+    /** "Stop all" in the notification. Stays off until the app is opened again. */
+    synchronized void stopAllByUser() {
+        monitorStoppedByUser = true;
+        shutdown();
     }
 
     @JavascriptInterface
@@ -567,7 +582,10 @@ public class AndroidScooterBleBridge {
                 pauseNearbyScan();
                 return nearbyError("bluetooth_off", "Turn on Bluetooth to scan nearby scooters.");
             }
-            if (!refresh) nearbyScanRequested = true;
+            if (!refresh) {
+                nearbyScanRequested = true;
+                autoStartMonitor();
+            }
             if (!refresh && monitorCallback != null) {
                 return "{\"ok\":true,\"alreadyScanning\":true,\"monitoring\":true}";
             }
@@ -770,34 +788,59 @@ public class AndroidScooterBleBridge {
         }
     }
 
-    /**
-     * Explicit user opt-in. This one filtered scan is independent of temporary
-     * UI scans and GATT. Never start it on a timer or from a hidden WebView.
-     */
+    /** The Background Monitoring switch. Also undoes an earlier Off or "Stop all". */
     @JavascriptInterface
-    @SuppressLint("MissingPermission")
     public synchronized String startBatteryMonitor(String json) {
+        monitorStoppedByUser = false;
+        return startMonitor(false);
+    }
+
+    /**
+     * Android stops the normal scan when staff open another app, and the online
+     * count then falls to 0. Start the monitor while the app is still open. If it
+     * cannot start, say nothing: the caller continues with the normal scan.
+     */
+    private void autoStartMonitor() {
+        if (lifetime == null || monitorCallback != null || monitorStoppedByUser
+                || connecting || activeScanCallback != null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now < nextAutoMonitorAt) return;
+        nextAutoMonitorAt = now + AUTO_MONITOR_RETRY_MS;
+        startMonitor(true);
+    }
+
+    private String monitorRefused(boolean quiet, String code, String message) {
+        if (!quiet) emitNearbyScanStatus(message);
+        return "{\"ok\":false,\"error\":" + JSONObject.quote(code) + "}";
+    }
+
+    /**
+     * This one filtered scan is independent of temporary UI scans and GATT.
+     * It can only be started while the app is visible.
+     */
+    @SuppressLint("MissingPermission")
+    private String startMonitor(boolean quiet) {
         if (monitorCallback != null) return "{\"ok\":true,\"monitoring\":true}";
-        if (lifetime == null) return nearbyError("service_required", "Install the Rydoz BLE service first.");
-        if (!visible) return nearbyError("not_visible", "Start monitoring while the app is open.");
+        if (lifetime == null) return monitorRefused(quiet, "service_required", "Install the Rydoz BLE service first.");
+        if (!visible) return monitorRefused(quiet, "not_visible", "Start monitoring while the app is open.");
         String permission = scanPermissionError();
-        if (permission != null) return nearbyError(permission, "Allow Bluetooth scanning permissions first.");
+        if (permission != null) return monitorRefused(quiet, permission, "Allow Bluetooth scanning permissions first.");
         if ((Build.VERSION.SDK_INT == 29 || Build.VERSION.SDK_INT == 30)
                 && context.checkSelfPermission("android.permission.ACCESS_BACKGROUND_LOCATION")
                 != PackageManager.PERMISSION_GRANTED) {
-            return nearbyError("background_location", "Allow background location for Android 10/11 monitoring.");
+            return monitorRefused(quiet, "background_location", "Allow background location for Android 10/11 monitoring.");
         }
         try {
             if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled()) {
-                return nearbyError("bluetooth_off", "Turn on Bluetooth to monitor batteries.");
+                return monitorRefused(quiet, "bluetooth_off", "Turn on Bluetooth to monitor batteries.");
             }
             long now = SystemClock.elapsedRealtime();
             if (scanWaitMs(now) > 0 || now < scanBlockedUntil) {
-                return nearbyError("scan_cooldown", "Wait 30 seconds before starting the monitor.");
+                return monitorRefused(quiet, "scan_cooldown", "Wait 30 seconds before starting the monitor.");
             }
             BluetoothLeScanner scanner = bluetoothAdapter.getBluetoothLeScanner();
-            if (scanner == null) return nearbyError("scanner_unavailable", "Bluetooth scanner unavailable.");
-            if (!beginWork()) return nearbyError("service_start_failed", "Could not start background monitoring.");
+            if (scanner == null) return monitorRefused(quiet, "scanner_unavailable", "Bluetooth scanner unavailable.");
+            if (!beginWork()) return monitorRefused(quiet, "service_start_failed", "Could not start background monitoring.");
 
             // OR filters for the two wire formats in the supplied firmware bridge.
             List<ScanFilter> filters = Arrays.asList(
@@ -850,13 +893,19 @@ public class AndroidScooterBleBridge {
 
     private void monitorFailed(String code) {
         monitorError = code;
-        stopBatteryMonitor("{}");
+        stopMonitor();
         emitNearbyScanStatus("Battery monitoring stopped (" + code + ").");
     }
 
     @JavascriptInterface
-    @SuppressLint("MissingPermission")
     public synchronized String stopBatteryMonitor(String json) {
+        monitorStoppedByUser = true;
+        stopMonitor();
+        return "{\"ok\":true,\"monitoring\":false}";
+    }
+
+    @SuppressLint("MissingPermission")
+    private void stopMonitor() {
         ScanCallback old = monitorCallback;
         monitorCallback = null;
         BluetoothLeScanner scanner = monitorScanner;
@@ -869,7 +918,6 @@ public class AndroidScooterBleBridge {
         finishWorkIfIdle();
         if (old != null && visible && nearbyScanRequested && nearbyScanCallback == null
                 && !hasLink() && monitorError.isEmpty()) resumeNearbyScan();
-        return "{\"ok\":true,\"monitoring\":false}";
     }
 
     private static final class BatterySample {
@@ -878,6 +926,7 @@ public class AndroidScooterBleBridge {
         final boolean charging;
         final long at = SystemClock.elapsedRealtime();
         final long receivedAt = System.currentTimeMillis();
+        long hiddenSentAt;
         BatterySample(String id, int battery, boolean charging, ScanResult result) {
             this.id = id;
             this.battery = battery;
@@ -923,6 +972,7 @@ public class AndroidScooterBleBridge {
             BatterySample old = recent.get(sample.mac);
             if (old != null && sample.at - old.at < 350 && sample.battery == old.battery
                     && sample.charging == old.charging && sample.id.equals(old.id)) return;
+            if (old != null) sample.hiddenSentAt = old.hiddenSentAt;
             recent.remove(sample.mac);
             recent.put(sample.mac, sample);
             if (recent.size() > 64) recent.remove(recent.keySet().iterator().next());
@@ -930,6 +980,11 @@ public class AndroidScooterBleBridge {
         if (visible) {
             emitNearbyScanStatus("Found " + sample.id + " at " + sample.battery + "%.");
             sendSample(sample, false);
+        } else if (fromMonitor && sample.at - sample.hiddenSentAt >= HIDDEN_SAMPLE_MS) {
+            // The page keeps reporting the online count while staff use another
+            // app, so it still needs readings. Fewer are enough when hidden.
+            sample.hiddenSentAt = sample.at;
+            postJs(sampleScript(sample, false), -1, true);
         }
     }
 
@@ -1128,16 +1183,18 @@ public class AndroidScooterBleBridge {
     }
 
     private void sendSample(BatterySample sample, boolean cached) {
-        emitNearbyJs(
-                "window.dispatchEvent(new CustomEvent('scooter:nearby-telemetry',{detail:{"
-                        + "scooterId:" + JSONObject.quote(sample.id)
-                        + ",battery:" + sample.battery
-                        + ",charging:" + sample.charging
-                        + ",rssi:" + sample.rssi
-                        + ",mac:" + JSONObject.quote(sample.mac)
-                        + ",cached:" + cached + ",receivedAt:" + sample.receivedAt
-                        + "}}))"
-        );
+        emitNearbyJs(sampleScript(sample, cached));
+    }
+
+    private static String sampleScript(BatterySample sample, boolean cached) {
+        return "window.dispatchEvent(new CustomEvent('scooter:nearby-telemetry',{detail:{"
+                + "scooterId:" + JSONObject.quote(sample.id)
+                + ",battery:" + sample.battery
+                + ",charging:" + sample.charging
+                + ",rssi:" + sample.rssi
+                + ",mac:" + JSONObject.quote(sample.mac)
+                + ",cached:" + cached + ",receivedAt:" + sample.receivedAt
+                + "}}))";
     }
 
     private void emitNearbyScanStatus(String message) {
@@ -1145,16 +1202,17 @@ public class AndroidScooterBleBridge {
                 + JSONObject.quote(message) + "}}))");
     }
 
-    private void emitJs(String script) { postJs(script, -1); }
-    private void emitNearbyJs(String script) { postJs(script, nearbyEpoch); }
+    private void emitJs(String script) { postJs(script, -1, false); }
+    private void emitNearbyJs(String script) { postJs(script, nearbyEpoch, false); }
 
-    private void postJs(String script, long scanEpoch) {
-        if (!visible || viewRef.get() == null) return;
+    // Only monitor readings use allowHidden. Everything else waits for the app to open.
+    private void postJs(String script, long scanEpoch, boolean allowHidden) {
+        if ((!visible && !allowHidden) || viewRef.get() == null) return;
         long target = uiEpoch;
         mainHandler.post(() -> {
             WebView view;
             synchronized (AndroidScooterBleBridge.this) {
-                if (!visible || target != uiEpoch || (scanEpoch >= 0 && scanEpoch != nearbyEpoch)) return;
+                if ((!visible && !allowHidden) || target != uiEpoch || (scanEpoch >= 0 && scanEpoch != nearbyEpoch)) return;
                 view = viewRef.get();
             }
             if (view != null) view.evaluateJavascript(script, null);

@@ -1055,7 +1055,7 @@
         }
     </style>
 </head>
-<script src="{{ URL::asset('assets/js/scooter-iot-bridge.js') }}?v=20261231-1"></script>
+<script src="{{ URL::asset('assets/js/scooter-iot-bridge.js') }}?v=20261231-2"></script>
 <script>
     document.addEventListener('DOMContentLoaded', () => {
         const navigationEntry = performance.getEntriesByType('navigation')[0];

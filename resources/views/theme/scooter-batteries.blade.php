@@ -127,6 +127,12 @@
                     showMonitorState();
                 }
             });
+            // The app can turn monitoring on or off by itself.
+            window.addEventListener('scooter:nearby-scan-status', (event) => {
+                if (/monitoring/i.test(event.detail?.message || '')) {
+                    showMonitorState();
+                }
+            });
             showMonitorState();
 
             nearbySearch?.addEventListener('input', () => {
