@@ -1,5 +1,30 @@
 @include('theme.partials.head', ['title' => 'Collect Payment'])
 
+<style>
+    /* Both sides of a payment card share the same rows, so they always line up. */
+    .payment-card-rows {
+        display: grid;
+        grid-template-columns: auto auto;
+        grid-auto-flow: row dense;
+        grid-auto-rows: minmax(24px, auto);
+        gap: 6px 12px;
+    }
+
+    .payment-card-rows > div {
+        display: contents;
+    }
+
+    .payment-card-rows > div > * {
+        grid-column: 1;
+        margin: 0;
+    }
+
+    .payment-card-rows > .booking-summary > * {
+        grid-column: 2;
+        justify-self: end;
+    }
+</style>
+
 <body>
     @include('theme.partials.header', [
         'title' => 'Collect Payment',
@@ -47,7 +72,7 @@
                     <a href="{{ route('payments.show', $booking) }}" class="accordion-card soft-accent-card"
                         style="display:block;" data-payment-card
                         data-search-text="{{ strtolower($booking->name . ' ' . $booking->mobile . ' ' . strip_tags($vehicleSummary) . ' ' . $booking->rides->pluck('ride_number')->filter()->implode(' ')) }}">
-                        <div class="accordion-toggle" style="background:#FFEDE3;">
+                        <div class="accordion-toggle payment-card-rows" style="background:#FFEDE3;">
                             <div>
                                 <div>{{ $booking->name }}@if ($booking->document_type)
                                         ({{ $booking->document_type }})
